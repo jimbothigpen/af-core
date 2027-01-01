@@ -351,4 +351,11 @@ describe('mixed-language repository', () => {
     renameSync(join(web, 'Dockerfile'), join(root, 'Dockerfile'));
     expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
   });
+
+  it('rejects a CI workflow that is only under the code root when --repo-root is given', () => {
+    const { root, web } = mixed();
+    mkdirSync(join(web, '.github/workflows'), { recursive: true });
+    renameSync(join(root, '.github/workflows/ci.yml'), join(web, '.github/workflows/ci.yml'));
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['11 .github/workflows/ci.yml']);
+  });
 });

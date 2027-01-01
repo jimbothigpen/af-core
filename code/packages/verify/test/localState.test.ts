@@ -101,4 +101,32 @@ describe('local-state', () => {
     expect(code).toBe(1);
     expect(out).toContain('Dockerfile:2');
   });
+
+  it('also reads the repository root when --repo-root is passed', async () => {
+    const root = service({
+      '.github/workflows/ci.yml': `jobs:\n  test:\n    env:\n      ${FLAG}: "true"\n`,
+      'web/package.json': '{"name":"x","version":"1.0.0"}',
+    });
+    const web = join(root, 'web');
+    let out = '';
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: unknown) => { out += String(chunk); return true; }) as typeof process.stdout.write;
+    let code: number;
+    try {
+      code = await main(['--only', 'local-state', '--repo-root', root, web]);
+    } finally {
+      process.stdout.write = write;
+    }
+    expect(code).toBe(1);
+    expect(out).toContain('.github/workflows/ci.yml:4');
+  });
+
+  it.each<[string, string]>([
+    ['compose.yaml', `services:\n  app:\n    environment:\n      - ${FLAG}\n`],
+    ['compose.yaml', `services:\n  app:\n    environment:\n      - ${FLAG}_FILE\n`],
+    ['start.sh', `#!/bin/sh\ndocker run -e ${FLAG} my-image\n`],
+    ['.github/workflows/ci.yml', `jobs:\n  e2e:\n    steps:\n      - run: docker run --env ${FLAG} my-image\n`],
+  ])('flags pass-through of the test switch in %s', (file, content) => {
+    expect(found({ [file]: content }).length).toBeGreaterThan(0);
+  });
 });

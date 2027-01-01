@@ -92,6 +92,24 @@ describe('af-verify CLI', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('scrubs the repository root when --repo-root is passed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'af-verify-cli-root-'));
+    const web = join(root, 'web');
+    try {
+      mkdirSync(join(root, '.github/workflows'), { recursive: true });
+      mkdirSync(web, { recursive: true });
+      writeFileSync(join(web, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+      writeFileSync(join(web, 'index.ts'), 'export const ok = 1;\n');
+      writeFileSync(join(root, '.github/workflows/ci.yml'), `env:\n  HOST: "${['10', '9', '9', '9'].join('.')}"\n`);
+      const { code, stdout } = await capture(() => main(['--only', 'scrub', '--repo-root', root, web]));
+      expect(code).toBe(1);
+      expect(stdout).toContain('\u2717 scrub');
+      expect(stdout).toContain('private-lan-ip');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not run the adapters check by default (opt-in until swaps land)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
     mkdirSync(join(dir, 'src/lib/auth'), { recursive: true });

@@ -146,6 +146,38 @@ it('does not apply without core', () => {
 expect(errors({}, JSON.stringify({ name: 'af-x', dependencies: { next: '^16' } }))).toBe('');
 });
 
+it('refuses an invalid package.json that names core', () => {
+expect(errors({}, '{ "name": "af-x", "dependencies": { "@agent-fabric/core": "^0.4.0", }')).not.toBe('');
+});
+
+it('applies when core is only in peerDependencies', () => {
+const found = errors({}, JSON.stringify({ name: 'af-x', peerDependencies: { '@agent-fabric/core': '^0.4.0' } }));
+expect(found).toContain('no standard model role "agent"');
+});
+
+it('does not let two partial role lists add up', () => {
+const first = STANDARD.slice(0, 4);
+const second = STANDARD.slice(4);
+const found = errors({
+'src/lib/a.ts': `import { defineServiceRoles } from '${AI}';\nexport const a = defineServiceRoles('a', [${first.map((k) => `'${k}'`).join(', ')}]);\n`,
+'src/lib/b.ts': `import { defineServiceRoles } from '${AI}';\nexport const b = defineServiceRoles('b', [${second.map((k) => `'${k}'`).join(', ')}]);\n`,
+});
+expect(found).toContain('no standard model role');
+});
+
+it('passes defineServiceRoles with STANDARD_MODEL_ROLES.map((r) => r.key)', () => {
+expect(errors({
+'src/lib/models.ts':
+`import { STANDARD_MODEL_ROLES, defineServiceRoles } from '${AI}';\n` +
+`export const roles = defineServiceRoles('x', STANDARD_MODEL_ROLES.map((r) => r.key));\n`,
+})).toBe('');
+expect(errors({
+'src/lib/models.ts':
+`import { STANDARD_MODEL_ROLES, defineServiceRoles } from '${AI}';\n` +
+`export const roles = defineServiceRoles('x', [...STANDARD_MODEL_ROLES.map((r) => r.key), 'custom']);\n`,
+})).toBe('');
+});
+
 it('runs by default and fails af-verify', async () => {
 let output = '';
 vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => ((output += String(chunk)), true));
