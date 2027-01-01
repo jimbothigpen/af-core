@@ -67,4 +67,33 @@ describe('template infrastructure settings route', () => {
     expect(await savedRedisConfig()).toMatchObject({ backend: 'standalone', url: 'redis://cache.example.test:6379' });
     expect(readdirSync(tempDir)).not.toContain('bootstrap.json');
   });
+
+  it('keeps a password saved as empty, so the environment one is not sent to the new address', async () => {
+    const env = {
+      ...process.env,
+      REDIS_URL: 'redis://env-cache.example.test:6379',
+      REDIS_PASSWORD: 'env-redis-password',
+      REDIS_SENTINEL_PASSWORD: 'env-sentinel-password',
+    };
+    const { createDbInfraStore } = await import('@agent-fabric/core/config');
+    const { getDb } = await import('../src/lib/server');
+    const { savedRedisConfig } = await import('../src/lib/infra');
+    const store = createDbInfraStore({
+      database: getDb,
+      env,
+      environment: () => ({
+        redis: {
+          backend: 'standalone', url: env.REDIS_URL, password: env.REDIS_PASSWORD, db: 0, tls: false,
+          sentinelHosts: '', sentinelMaster: 'mymaster', sentinelPassword: env.REDIS_SENTINEL_PASSWORD,
+        },
+      }),
+    });
+    await store.save({ redis: { url: 'redis://other.example.test:6379', password: '', sentinelPassword: '' } });
+
+    const redis = await savedRedisConfig(env);
+    expect(redis.url).toBe('redis://other.example.test:6379');
+    expect(redis.password).toBeUndefined();
+    expect(redis.sentinelPassword).toBeUndefined();
+    expect(redis.sentinelMaster).toBe('mymaster');
+  });
 });

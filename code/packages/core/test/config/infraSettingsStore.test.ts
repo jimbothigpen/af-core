@@ -23,7 +23,7 @@ const fromEnv = (): InfraConfig => ({
 });
 const PLAINTEXT = /pw-db|pw-redis|pw-sentinel|ak-s3|sk-s3/;
 
-function setup(options: Partial<InfraSettingsRoutesOptions> = {}, saved: () => InfraConfig = fromEnv) {
+function setup(options: Partial<InfraSettingsRoutesOptions> = {}, saved: () => InfraConfig = fromEnv, environment: () => InfraConfig = fromEnv) {
   const audit: AuditEntryInput[] = [];
   const save = vi.fn(async (_patch: Partial<InfraConfig>) => {});
   const testers = {
@@ -36,7 +36,7 @@ function setup(options: Partial<InfraSettingsRoutesOptions> = {}, saved: () => I
     authorize: () => createActor({ subject: 'root', roles: ['admin'] }),
     audit: (entry) => void audit.push(entry),
     env: {},
-    store: { environment: fromEnv, saved, save },
+    store: { environment, saved, save },
     testers,
     checks,
     ...options,
@@ -141,6 +141,35 @@ describe('createInfraSettingsRoutes over a store', () => {
     expect(answer.status).toBe(400);
     expect(answer.body.message).toContain(message);
     expect(context.save).not.toHaveBeenCalled();
+  });
+
+  const memory = (): InfraConfig => ({ redis: { backend: 'memory', url: '', sentinelHosts: '', password: '' } });
+  const withParts = (): InfraConfig => ({ redis: { backend: 'memory', url: '', host: '', password: '' } });
+
+  it.each([
+    ['sentinel without hosts', memory, { backend: 'sentinel' }, 'sentinelHosts'],
+    ['sentinel with an empty host list', memory, { backend: 'sentinel', sentinelHosts: ' , ' }, 'sentinelHosts'],
+    ['sentinel with a bad port', memory, { backend: 'sentinel', sentinelHosts: 'a:26379,b:port' }, 'sentinelHosts'],
+    ['standalone without URL', memory, { backend: 'standalone' }, 'redis.url'],
+    ['standalone with a blank URL', memory, { backend: 'standalone', url: '  ' }, 'redis.url'],
+    ['a URL and a host', withParts, { backend: 'standalone', url: 'redis://a', host: 'b' }, 'both'],
+  ])('refuses %s, on save and on test', async (_name, saved, redis, message) => {
+    const context = setup({}, saved, saved);
+    const answer = await context.patch({ redis });
+    expect(answer.status).toBe(400);
+    expect(answer.body.message).toContain(message);
+    expect((await context.test('redis', redis)).body).toMatchObject({ ok: false, error: expect.stringContaining(message) });
+    expect(context.save).not.toHaveBeenCalled();
+    expect(context.testers.redis).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [memory, { backend: 'sentinel', sentinelHosts: 'a:26379,[::1]:26379' }],
+    [memory, { backend: 'standalone', url: 'redis://a:6379' }],
+    [withParts, { backend: 'standalone', host: 'a' }],
+  ])('saves a usable Redis combination (%#)', async (saved, redis) => {
+    const context = setup({}, saved, saved);
+    expect((await context.patch({ redis })).status).toBe(200);
   });
 
   it.each([{ database: {} }, { postgres: { host: 'x' } }, { dbBackend: 'sqlite' }])(

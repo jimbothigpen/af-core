@@ -32,11 +32,20 @@ function fromEnvironment(env: NodeJS.ProcessEnv): InfraConfig {
 const infraStore = (env: NodeJS.ProcessEnv) =>
   createDbInfraStore({ database: getDb, environment: () => fromEnvironment(env), env });
 
+/** Saved as '', these mean "no password"; every other empty field follows the environment. */
+const REDIS_PASSWORDS = ['password', 'sentinelPassword'];
+
 /** The Redis connection to start with: the environment with the saved values over it. */
 export async function savedRedisConfig(env: NodeJS.ProcessEnv = process.env): Promise<RedisConnectionConfig> {
   await migrate();
   const { redis = {} } = await infraStore(env).saved();
-  const set = Object.fromEntries(Object.entries(redis).filter(([, value]) => value !== ''));
+  // `undefined` overrides the environment's password, which must not reach a saved address.
+  const set = Object.fromEntries(
+    Object.entries(redis).flatMap(([key, value]) => {
+      if (value !== '') return [[key, value]];
+      return REDIS_PASSWORDS.includes(key) ? [[key, undefined]] : [];
+    }),
+  );
   return { ...resolveRedisConfig(env), ...set } as RedisConnectionConfig;
 }
 
