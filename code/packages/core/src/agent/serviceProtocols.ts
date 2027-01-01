@@ -21,6 +21,7 @@ import { createChatCompletionsHandler } from '../protocol/chat.js';
 import { createModelsHandler } from '../protocol/models.js';
 import type { ProtocolHandler } from '../protocol/shared.js';
 import { DATA_AGENT_DEFINITION, DATA_AGENT_VERSION, actorCoversRight } from './dataAgent.js';
+import { serviceA2a, type ServiceA2aOptions } from './serviceA2a.js';
 import { parseSse } from './sse.js';
 import type { ChatMessage } from './types.js';
 import { createUsageMeter } from './usageMeter.js';
@@ -33,6 +34,8 @@ export interface ServiceProtocolsOptions {
   publicUrl?: string;
   /** Version in the agent card. */
   version?: string;
+  /** The service's own skills and methods beside the Assistant skill. */
+  a2a?: ServiceA2aOptions;
   env: NodeJS.ProcessEnv;
   /** The Assistant's chat for an actor who is already authorised. */
   chat: (
@@ -244,6 +247,8 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
     tags: ['assistant', service],
   };
 
+  const own = serviceA2a(service, skill, options.a2a ?? {}, (error) => onError?.(error, { step: 'chat' }));
+
   // `authorize` and the `Response` it may answer with, per request.
   const refused = new WeakMap<Request, Response>();
   const handleA2a = createA2aHandler({
@@ -277,8 +282,12 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
           };
         },
       },
+      ...own.skills,
     ],
-    authorize: async (request, { method }) => {
+    methods: own.methods,
+    // A message that names no skill is for the Assistant.
+    defaultSkillId: skill.id,
+    authorize: async (request, { method, skillId }) => {
       const actor = await authenticate(request);
       if (!actor) return null;
       const refusal = actor instanceof Response
@@ -289,9 +298,12 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
         return { allow: false };
       }
       const caller = actor as Actor;
-      if (!mayUse(caller)) return { allow: false, status: 403, message: `Right ${right} required` };
-      // Counted here: a stream has answered `200` before the Assistant is asked.
-      if (method === 'SendMessage' || method === 'SendStreamingMessage') await options.beforeModelCall?.(caller);
+      const target = own.target(method, skillId);
+      const allowed = target ? actorCoversRight(service, caller, target.right) : mayUse(caller);
+      if (!allowed) return { allow: false, status: 403, message: `Right ${target?.right ?? right} required` };
+      // Counted here: a stream has answered `200` before a model is asked.
+      const callsModel = target ? target.usesModel : method === 'SendMessage' || method === 'SendStreamingMessage';
+      if (callsModel) await options.beforeModelCall?.(caller);
       return {
         ...(caller.subject ? { subject: caller.subject } : {}),
         tenantId: normalizeTenantId(caller.tenantId),
@@ -316,7 +328,7 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
         description: DATA_AGENT_DEFINITION.description,
         version: options.version?.trim() || ownVersion(env),
         url: `${base}/api/a2a`,
-        skills: [skill],
+        skills: [skill, ...own.cards],
         // A URL taken from the request must not be cached for others.
         ...(configured ? {} : { cacheControl: 'no-store' }),
       })(request);

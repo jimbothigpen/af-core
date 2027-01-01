@@ -23,6 +23,9 @@ export const A2A_JSONRPC_ERROR_CODES = Object.freeze({
 export type A2aJsonRpcErrorCode =
   (typeof A2A_JSONRPC_ERROR_CODES)[keyof typeof A2A_JSONRPC_ERROR_CODES];
 
+/** Marks an `A2aError` across core's entry points, which each bundle their own class. */
+const A2A_ERROR_SYMBOL = Symbol.for('@agent-fabric/core/a2a-error');
+
 /** Error thrown by A2A handlers or skills to emit a specific JSON-RPC error code. */
 export class A2aError extends Error {
   readonly code: number;
@@ -33,7 +36,13 @@ export class A2aError extends Error {
     this.name = 'A2aError';
     this.code = code;
     this.data = data;
+    Object.defineProperty(this, A2A_ERROR_SYMBOL, { value: true });
   }
+}
+
+/** Whether a value is an `A2aError` of any of core's entry points. */
+export function isA2aError(value: unknown): value is A2aError {
+  return value instanceof Error && (value as unknown as Record<symbol, unknown>)[A2A_ERROR_SYMBOL] === true;
 }
 
 export type A2aRole = 'ROLE_USER' | 'ROLE_AGENT';
@@ -285,6 +294,9 @@ export interface A2aTaskOperations {
   ) => AsyncIterable<A2aStreamChunk> | Promise<AsyncIterable<A2aStreamChunk>>;
 }
 
+/** A JSON-RPC method of a service; what it returns is the `result`. */
+export type A2aMethodHandler = (params: Record<string, unknown>, context: A2aSkillContext) => unknown;
+
 export interface A2aHandlerOptions {
   /** Skills exposed by the service. */
   skills: readonly A2aSkillDefinition[];
@@ -294,6 +306,12 @@ export interface A2aHandlerOptions {
   audit?: A2aAuditHook;
   /** Optional task lifecycle operations (`GetTask`, `ListTasks`, `CancelTask`). */
   tasks?: A2aTaskOperations;
+  /**
+   * Further JSON-RPC methods by name, such as older names of the task methods.
+   * `SendMessage`, `SendStreamingMessage`, `SubscribeToTask` and a method that
+   * `tasks` already answers are refused at once. `authorize` gets the method name.
+   */
+  methods?: Readonly<Record<string, A2aMethodHandler>>;
   /** Default skill id used when `params.metadata?.skillId` is omitted and multiple skills exist. */
   defaultSkillId?: string;
   /** Enables or disables the endpoint; defaults to `true`. */

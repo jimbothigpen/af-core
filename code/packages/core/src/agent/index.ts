@@ -135,6 +135,14 @@ export type {
   ServiceAgentsRateLimit,
 } from './serviceAgents.js';
 
+export type {
+  ServiceA2aActor,
+  ServiceA2aContext,
+  ServiceA2aMethod,
+  ServiceA2aOptions,
+  ServiceA2aSkill,
+} from './serviceA2a.js';
+
 export {
   SSE_HEADERS,
   createSseResponse,
