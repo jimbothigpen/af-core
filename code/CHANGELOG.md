@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): `local-state` now also fails when `.env`, `.env.*`, `*.sh` or `.github/workflows/*` sets `AF_TEST_ALLOW_LOCAL_STATE`, and no longer fails on files that only mention the name.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed
