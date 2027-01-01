@@ -118,17 +118,15 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     }
   }, 30_000);
 
-  it('does not start on SQLite in production and names DATABASE_URL', async () => {
+  it('starts on SQLite in production and warns about the local disk', async () => {
     const port = await getFreePort();
-    const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-refused-'));
+    const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-alone-'));
     const child = startNextApp(port, { DATA_DIR: tempDir });
     let output = '';
     child.stderr!.on('data', (chunk: Buffer) => { output += String(chunk); });
-    child.stdout!.on('data', (chunk: Buffer) => { output += String(chunk); });
     try {
-      await vi.waitFor(() => expect(output).toContain('DATABASE_URL'), { timeout: 20_000, interval: 100 });
-      const status = await fetch(`http://127.0.0.1:${port}/api/ready`).then((res) => res.status, () => 0);
-      expect(status).not.toBe(200);
+      await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
+      expect(output).toMatch(/SQLite on local disk/);
     } finally {
       await stopChild(child);
       rmSync(tempDir, { recursive: true, force: true });
@@ -140,7 +138,7 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     async () => {
       const port = await getFreePort();
       const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-sqlite-'));
-      const child = startNextApp(port, { DATA_DIR: tempDir, AF_TEST_ALLOW_LOCAL_STATE: 'true' });
+      const child = startNextApp(port, { DATA_DIR: tempDir });
       try {
         const res = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
         expect(res.status).toBe(200);
@@ -184,7 +182,7 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     async () => {
       const port = await getFreePort();
       const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-home-'));
-      const child = startNextApp(port, { DATA_DIR: tempDir, AF_TEST_ALLOW_LOCAL_STATE: 'true' });
+      const child = startNextApp(port, { DATA_DIR: tempDir });
       try {
         await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
         const res = await fetch(`http://127.0.0.1:${port}/`);

@@ -19,12 +19,13 @@ interface Package {
   engines?: { node?: string };
 }
 
-describe('no persistent disk', () => {
-  it('declares no volume and no data directory for the service', () => {
-    expect(read('Dockerfile')).not.toMatch(/^\s*VOLUME\b|DATA_DIR|\/data\b/m);
+describe('no required volume', () => {
+  it('declares no volume and gives the user of the image a data directory to mount one on', () => {
+    expect(read('Dockerfile')).not.toMatch(/^\s*VOLUME\b/m);
+    expect(read('Dockerfile')).toMatch(/mkdir -p \/app\/data && chown node:node \/app\/data/);
+    expect(read('Dockerfile')).toMatch(/DATA_DIR=\/app\b/);
     expect(read('compose.yaml')).not.toContain('af_template_data');
     expect(read('compose.yaml')).toContain('af_template_pg:/var/lib/postgresql/data');
-    expect(read('.env.example')).not.toMatch(/^DATA_DIR=/m);
   });
 });
 

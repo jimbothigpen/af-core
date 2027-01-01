@@ -225,3 +225,17 @@ await click(container, 'Save infrastructure');
 expect(Object.keys(vi.mocked(api.update).mock.calls[0]![0])).toEqual(['redis', 's3']);
 });
 });
+
+describe('InfrastructurePanel warnings', () => {
+  it('shows the warnings of the server', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const warning = 'The database is SQLite on local disk.';
+    await act(async () => {
+      root.render(<InfrastructurePanel api={makeApi({ get: vi.fn(async () => ({ ...snapshot, warnings: [warning] })) })} />);
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(warning);
+  });
+});

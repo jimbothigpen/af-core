@@ -13,8 +13,8 @@ afterEach(() => made.splice(0).forEach((dir) => rmSync(dir, { recursive: true, f
 const OWN_SERVER = `
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-const { PORT, HOSTNAME, PUBLIC_URL, NODE_ENV, AF_TEST_ALLOW_LOCAL_STATE: local } = process.env;
-appendFileSync('starts.log', JSON.stringify({ pid: process.pid, PORT, HOSTNAME, PUBLIC_URL, NODE_ENV, local }) + '\\n');
+const { PORT, HOSTNAME, PUBLIC_URL, NODE_ENV, AF_TEST_ALLOW_LOCAL_STATE: flag } = process.env;
+appendFileSync('starts.log', JSON.stringify({ pid: process.pid, PORT, HOSTNAME, PUBLIC_URL, NODE_ENV, flag }) + '\\n');
 createServer((req, res) => {
   res.statusCode = req.url === '/api/health' || req.url === '/api/ready' ? 200 : 404;
   res.end('{}');
@@ -72,7 +72,8 @@ describe('walk with its own start program', () => {
     const [first, second] = starts(dir);
     expect(second.pid).not.toBe(first.pid);
     for (const start of [first, second]) {
-      expect(start).toMatchObject({ HOSTNAME: '127.0.0.1', PUBLIC_URL: local.base, NODE_ENV: 'production', local: 'true' });
+      expect(start).toMatchObject({ HOSTNAME: '127.0.0.1', PUBLIC_URL: local.base, NODE_ENV: 'production' });
+      expect(start.flag).toBeUndefined();
       expect(local.base).toBe(`http://127.0.0.1:${start.PORT}`);
     }
   }, 30_000);

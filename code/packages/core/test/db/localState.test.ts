@@ -2,19 +2,18 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertCoreEnv } from '../../src/config/index.js';
-import { assertProductionDatabase, createDbClient } from '../../src/db/index.js';
-import { createReadyHandler } from '../../src/ops/index.js';
-import { createBlobStorage, LocalStorageProvider } from '../../src/storage/index.js';
-import { Readable } from 'node:stream';
+import { assertProductionDatabase, createDbClient, HaTopologyError } from '../../src/db/index.js';
+import { createInfraSettingsRoutes } from '../../src/config/index.js';
+import { createActor } from '../../src/auth/index.js';
+import { createBlobStorage } from '../../src/storage/index.js';
 
-const FLAG = 'AF_TEST_ALLOW_LOCAL_STATE';
 let dir: string;
 let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'af-local-state-'));
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('af-core.localState')];
 });
 afterEach(() => {
   warn.mockRestore();
@@ -23,88 +22,71 @@ afterEach(() => {
 
 const production = (extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
   ({ NODE_ENV: 'production', DATA_DIR: dir, ...extra });
+const warnings = () => warn.mock.calls.flat().join('\n');
+
+const infraWarnings = async (env: NodeJS.ProcessEnv): Promise<unknown> => {
+  const routes = createInfraSettingsRoutes({
+    authorize: () => createActor({ subject: 'root', roles: ['admin'] }),
+    audit: () => undefined,
+    env,
+    getConfig: () => ({}),
+    saveConfig: () => undefined,
+    healthCheck: () => ({ database: { ok: true }, redis: { ok: true }, storage: { ok: true } }),
+    testTarget: () => ({ ok: true }),
+  });
+  const body = await (await routes(new Request('https://app.test/api/infra-settings'))).json() as { warnings?: unknown };
+  return body.warnings;
+};
 
 describe('SQLite in production', () => {
-  it.each<Record<string, string>>([{}, { DB_BACKEND: 'sqlite' }])('is refused and names DATABASE_URL (%o)', async (extra) => {
-    await expect(createDbClient({ env: production(extra) })).rejects.toThrow(/DATABASE_URL/);
-    expect(() => assertProductionDatabase(production(extra))).toThrow(/DATABASE_URL/);
-  });
-
-  it('is refused in memory and when chosen in code', async () => {
-    await expect(createDbClient({ env: production(), backend: 'sqlite', sqlitePath: ':memory:' })).rejects.toThrow(/DATABASE_URL/);
-  });
-
-  it('passes the start check with PostgreSQL', () => {
-    expect(() => assertProductionDatabase(production({ DATABASE_URL: 'postgres://u@localhost/d' }))).not.toThrow();
-  });
-
-  it('stays for development and tests', async () => {
-    for (const NODE_ENV of ['development', 'test']) {
-      const env = { NODE_ENV, DATA_DIR: dir } as NodeJS.ProcessEnv;
-      expect(() => assertProductionDatabase(env)).not.toThrow();
-      (await createDbClient({ env })).close();
-    }
-  });
-
-  it('is allowed by the test switch, with a warning', async () => {
-    const client = await createDbClient({ env: production({ [FLAG]: 'true' }) });
+  it.each<Record<string, string>>([{}, { DB_BACKEND: 'sqlite' }])('is used, with one warning that names the volume (%o)', async (extra) => {
+    assertProductionDatabase(production(extra));
+    const client = await createDbClient({ env: production(extra) });
     expect(client.backend).toBe('sqlite');
     await client.close();
-    expect(warn.mock.calls.flat().join(' ')).toContain(FLAG);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warnings()).toMatch(/SQLite on local disk.*volume.*DATABASE_URL/);
+  });
+
+  it('is shown by the infrastructure settings', async () => {
+    (await createDbClient({ env: production() })).close();
+    expect(await infraWarnings(production())).toEqual([expect.stringContaining('SQLite')]);
+  });
+
+  it('does not warn with PostgreSQL or outside production', async () => {
+    assertProductionDatabase(production({ DATABASE_URL: 'postgres://u@localhost/d' }));
+    (await createDbClient({ env: { NODE_ENV: 'development', DATA_DIR: dir } })).close();
+    expect(warn).not.toHaveBeenCalled();
+    expect(await infraWarnings(production())).toEqual([]);
   });
 });
 
 describe('local blobs in production', () => {
-  const uses = (storage: LocalStorageProvider | ReturnType<typeof createBlobStorage>) => [
-    () => storage.putObject('a', Buffer.from('x')),
-    () => storage.getObject('a'),
-    () => storage.deleteObject('a'),
-    () => storage.putObjectStream!('a', Readable.from(['x'])),
-    () => storage.getObjectStream!('a'),
-  ];
-
-  it('starts, and fails at first use naming the S3 settings', async () => {
+  it('are stored, with a warning that the infrastructure settings show', async () => {
     const storage = createBlobStorage({ env: production() });
-    for (const use of uses(storage)) await expect(use()).rejects.toThrow(/S3_ENABLED/);
-    const health = await storage.healthCheck();
-    expect(health.ok).toBe(false);
-    expect(health.error).toMatch(/S3_ENABLED/);
+    await storage.putObject('a', Buffer.from('x'));
+    expect(String(await storage.getObject('a'))).toBe('x');
+    expect((await storage.healthCheck()).ok).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warnings()).toMatch(/local disk.*volume.*S3_ENABLED/);
+    expect(await infraWarnings(production())).toEqual([expect.stringContaining('S3_ENABLED')]);
   });
 
-  it('names the missing setting of an incomplete S3 configuration', async () => {
-    const storage = createBlobStorage({ env: production({ S3_ENABLED: 'true', S3_ENDPOINT: 'http://s3.invalid' }), onIncompleteS3: 'local' });
-    await expect(storage.putObject('a', Buffer.from('x'))).rejects.toThrow(/S3_BUCKET/);
+  it.each<Record<string, string>>([{ HA_MODE: 'true' }, { REPLICAS: '2' }])('are refused with %o', async (ha) => {
+    await expect(createBlobStorage({ env: production(ha) }).putObject('a', Buffer.from('x'))).rejects.toThrow(HaTopologyError);
   });
-
-  it('refuses a provider built directly', async () => {
-    vi.stubEnv('NODE_ENV', 'production');
-    try {
-      await expect(new LocalStorageProvider(dir).putObject('a', Buffer.from('x'))).rejects.toThrow(/S3_ENABLED/);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it.each<[string, Record<string, string>]>([['development', { NODE_ENV: 'development' }], ['the test switch', { [FLAG]: 'true' }]])(
-    'works with %s', async (_, extra) => {
-      const storage = createBlobStorage({ env: production(extra) });
-      await storage.putObject('a', Buffer.from('x'));
-      expect(String(await storage.getObject('a'))).toBe('x');
-    });
 });
 
-describe('the test switch is visible', () => {
-  const ready = async (env: NodeJS.ProcessEnv) =>
-    (await createReadyHandler({ service: 's', checks: [], env })()).json() as Promise<Record<string, unknown>>;
+describe('HA needs PostgreSQL and Redis', () => {
+  const pg = { DATABASE_URL: 'postgres://u@localhost/d' };
+  const redis = { REDIS_URL: 'redis://localhost:6379' };
 
-  it('is reported by /api/ready only while set', async () => {
-    expect(await ready(production({ [FLAG]: 'true' }))).toMatchObject({ status: 'ready', testLocalStateAllowed: true });
-    expect(await ready(production())).not.toHaveProperty('testLocalStateAllowed');
-    expect(await ready(production({ [FLAG]: 'false' }))).not.toHaveProperty('testLocalStateAllowed');
-  });
-
-  it('is warned about at start, and a wrong value is named', () => {
-    assertCoreEnv(production({ [FLAG]: '1' }));
-    expect(() => assertCoreEnv(production({ [FLAG]: 'maybe' }))).toThrow(new RegExp(FLAG));
+  it.each<Record<string, string>>([{ HA_MODE: 'true' }, { REPLICAS: '2' }])('%o', async (ha) => {
+    for (const settings of [{}, redis, pg]) {
+      await expect(createDbClient({ env: production({ ...ha, ...settings }) })).rejects.toThrow(HaTopologyError);
+      expect(() => assertProductionDatabase(production({ ...ha, ...settings }))).toThrow(HaTopologyError);
+    }
+    (await createDbClient({ env: production({ ...ha, ...pg, ...redis }) })).close();
+    assertProductionDatabase(production({ ...ha, ...pg, ...redis }));
   });
 });
