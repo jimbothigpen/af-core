@@ -275,6 +275,21 @@ describe('state no place', () => {
   });
 });
 
+describe('no place needs a reviewed allow-list', () => {
+  it('refuses a noPlace entry that is not on the allow-list', () => {
+    const report = checkAlignment(service(config({ noPlace: { client: 'stores no rows' } })), [client]);
+    expect(state(report, 'client')).toBe('unanswered');
+    expect(report.errors.join('\n')).toContain('noPlace "client"');
+    expect(report.errors.join('\n')).toContain('use the core part, or add an approved exception');
+  });
+
+  it('takes a noPlace entry whose id is injected as allow-listed', () => {
+    const report = checkAlignment(service(config({ noPlace: { client: 'stores no rows' } })), [client], undefined, ['client']);
+    expect(state(report, 'client')).toBe('no-place');
+    expect(report.errors).toEqual([]);
+  });
+});
+
 describe('wrong use of af-verify.json', () => {
   const errorsOf = (files: Record<string, string>, entries = [client, paging]): string =>
     checkAlignment(service(files), entries).errors.join('\n');
