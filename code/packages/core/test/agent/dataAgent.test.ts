@@ -412,12 +412,13 @@ describe('createDataAgent runs', () => {
     expect(refused).toBeDefined();
     expect(deleted).toEqual([]);
 
-    const confirmed = await agent.confirmPendingAction(pending.id);
+    const alice = { subject: 'alice', tenantId: 'default', scopes: ['wiki:data:delete'] };
+    const confirmed = await agent.confirmPendingAction(pending.id, alice);
     expect(confirmed.ok).toBe(true);
     expect(confirmed.tool).toBe('delete_page');
     expect(deleted).toEqual(['p1']);
 
-    await expect(agent.confirmPendingAction(pending.id)).rejects.toThrow();
+    await expect(agent.confirmPendingAction(pending.id, alice)).rejects.toThrow();
   });
 
   it('treats a tool marked destructive as a delete even when its right says write', async () => {

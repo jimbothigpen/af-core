@@ -37,6 +37,7 @@ import {
   DATA_AGENT_DEFINITION,
   DATA_AGENT_KEY,
   DATA_AGENT_VERSION,
+  DEFAULT_DATA_AGENT_ACTION_TTL_MS,
   actorCoversRight,
   createDataAgent,
   type DataAgentActor,
@@ -47,7 +48,7 @@ import { createSseResponse, resolvePublicAgentError } from './sse.js';
 import type { AgentSkill, AgentTool, ChatMessage } from './types.js';
 
 const DEFAULT_BASE_PATH = '/api/data-agent';
-export const DEFAULT_DATA_AGENT_ACTION_TTL_MS = 15 * 60 * 1000;
+export { DEFAULT_DATA_AGENT_ACTION_TTL_MS };
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 const SERVICE_UNAVAILABLE = 'Data agent service unavailable';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
