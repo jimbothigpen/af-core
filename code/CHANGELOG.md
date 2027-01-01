@@ -39,6 +39,7 @@
 ### Fixed
 
 - (`@agent-fabric/core`): `createDbInfraStore.save()` refuses with a clear error when `bootstrap.json` exists, cannot be read or decrypted, and the section being saved has no database value yet, logging the cause without secrets.
+- **Non-breaking** (`@agent-fabric/core` 0.4.27): that refusal also holds while other reads run (such as a health check), and `/api/infra-settings` answers it with `400 invalid_request` naming the cause (for example invalid JSON or a missing `APP_ENCRYPTION_KEY`) instead of `503`.
 - Template and verify require `playwright-core` exactly `1.60.0` to match shared Chromium browsers. The supplied check rejects another declared or installed version.
 - **Non-breaking** (`@agent-fabric/core` 0.4.27): with `{ strict: true }`, a 40+ character opaque value at the end of a sentence is redacted even when a full stop follows it (`secret leaked: <45 characters>.`); a 40-hex Git SHA before a full stop, a path segment and a file name with an extension (`<50 characters>.txt`) stay accepted. Default redaction is unchanged.
 
