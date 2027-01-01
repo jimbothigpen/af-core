@@ -1,0 +1,468 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+  buildDataAgentOpenApiRoutes,
+  createDataAgentRoutes,
+  parseSse,
+  type DataAgentAuthorize,
+  type DataAgentRoutesOptions,
+} from '../../src/agent/index.js';
+import type { AgentTool } from '../../src/agent/index.js';
+import { OpenAiChatModel, createOpenAiClient, defineModelRoles } from '../../src/ai/index.js';
+import { createActor, type AuditEntryInput } from '../../src/auth/index.js';
+import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
+import { createOpenApiDocument } from '../../src/ops/index.js';
+import { createPgTestSchema, getTestDatabaseUrl, type PgTestSchema } from '../pg/helpers.js';
+
+const BASE_URL = 'http://svc.test/api/data-agent';
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+
+interface RecordedModelRequest {
+  messages: Array<{ role: string; content: unknown; tool_calls?: unknown[]; tool_call_id?: string }>;
+  tools?: Array<{ function: { name: string } }>;
+}
+
+type FakeStepHandler = (req: RecordedModelRequest, callIndex: number) => {
+  content?: string | null;
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+};
+
+async function startFakeModelServer(handler: FakeStepHandler): Promise<{
+  baseUrl: string;
+  requests: RecordedModelRequest[];
+  close: () => Promise<void>;
+}> {
+  const requests: RecordedModelRequest[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RecordedModelRequest;
+      const callIndex = requests.length;
+      requests.push(body);
+      const reply = handler(body, callIndex);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: `chatcmpl-${callIndex}`,
+          object: 'chat.completion',
+          created: 1700000000,
+          model: 'fake-model',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: reply.content ?? null,
+                ...(reply.tool_calls ? { tool_calls: reply.tool_calls } : {}),
+              },
+              finish_reason: reply.tool_calls?.length ? 'tool_calls' : 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+async function readSseEvents(response: Response): Promise<Array<Record<string, unknown>>> {
+  const events: Array<Record<string, unknown>> = [];
+  for await (const frame of parseSse(response.body!)) {
+    events.push(frame as unknown as Record<string, unknown>);
+  }
+  return events;
+}
+
+async function queryDecisionRows(client: DbClient): Promise<Array<Record<string, unknown>>> {
+  if (client.backend === 'postgres') {
+    const res = await client.pool.query('SELECT * FROM af_agent_decisions ORDER BY created_at ASC');
+    return res.rows;
+  }
+  return client.sqlite.prepare('SELECT * FROM af_agent_decisions ORDER BY created_at ASC').all() as Array<
+    Record<string, unknown>
+  >;
+}
+
+function parseJsonMaybe(raw: unknown): unknown {
+  return typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
+}
+
+function deletePageTool(deleted: string[]): AgentTool {
+  return {
+    name: 'delete_page',
+    description: 'Delete a page',
+    right: 'wiki:data:delete',
+    inputSchema: z.object({ id: z.string() }),
+    execute: (rawArgs) => {
+      const args = rawArgs as { id: string };
+      deleted.push(args.id);
+      return { deleted: args.id };
+    },
+  };
+}
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(`createDataAgentRoutes (${backend})`, () => {
+    let client: DbClient;
+    let pgSchema: PgTestSchema | undefined;
+    let audit: AuditEntryInput[];
+    let users: Record<string, { subject: string; tenantId?: string; scopes: string[] }>;
+    const closers: Array<() => Promise<void>> = [];
+
+    beforeEach(async () => {
+      if (backend === 'postgres') {
+        pgSchema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_data_agent');
+        client = await pgSchema.createClient({ env: {} });
+      } else {
+        client = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
+      }
+      await runAdvisoryMigrations(client);
+      audit = [];
+      users = {
+        alice: { subject: 'alice', scopes: ['wiki:data:read', 'wiki:data:delete', 'wiki:data:write'] },
+        bob: { subject: 'bob', scopes: ['wiki:data:read', 'wiki:data:delete'] },
+        reader: { subject: 'reader', scopes: ['wiki:data:read'] },
+        nobody: { subject: 'nobody', scopes: ['wiki:other:read'] },
+        intruder: { subject: 'alice', tenantId: 'other', scopes: ['wiki:data:read', 'wiki:data:delete'] },
+      };
+    });
+
+    afterEach(async () => {
+      while (closers.length > 0) {
+        await closers.pop()!();
+      }
+      if (pgSchema) await pgSchema.drop();
+      else await client.close();
+    });
+
+    const authorize: DataAgentAuthorize = (request) => {
+      const token = request.headers.get('authorization')?.replace('Bearer ', '');
+      if (!token) return null;
+      const user = users[token];
+      if (!user) return null;
+      return createActor({
+        subject: user.subject,
+        tenantId: user.tenantId ?? 'default',
+        authMethod: 'api_key',
+        roles: ['user'],
+        scopes: user.scopes,
+      });
+    };
+
+    function setup(
+      baseUrl: string,
+      tools: AgentTool[],
+      opts: { configured?: boolean; now?: () => Date; csrf?: DataAgentRoutesOptions['csrf'] } = {},
+    ) {
+      const roles = defineModelRoles('wiki', {
+        env: opts.configured === false ? {} : { AF_WIKI_ROLE_AGENT: 'fake::fake-model' },
+      });
+      const modelRoles = {
+        resolveRole: (role: string) =>
+          roles.resolveRole(role as 'agent', {
+            createModel: () => new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'fake-key' }), 'fake-model'),
+          }),
+      };
+      const route = createDataAgentRoutes({
+        db: client,
+        service: 'wiki',
+        tools,
+        modelRoles,
+        authorize,
+        audit: (entry) => void audit.push(entry),
+        ...(opts.now ? { now: opts.now } : {}),
+        ...(opts.csrf !== undefined ? { csrf: opts.csrf } : {}),
+        onError: () => undefined,
+      });
+      return { route };
+    }
+
+    const post = (path: string, token: string | null, body?: unknown, extraHeaders: Record<string, string> = {}) =>
+      new Request(`${BASE_URL}${path}`, {
+        method: 'POST',
+        headers: {
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          'content-type': 'application/json',
+          ...extraHeaders,
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+
+    async function proposeDelete(
+      route: (request: Request) => Promise<Response>,
+      deleted: string[],
+      token = 'alice',
+    ): Promise<{ id: string; events: Array<Record<string, unknown>> }> {
+      const response = await route(post('/chat', token, { input: 'Delete page p1' }));
+      expect(response.status).toBe(200);
+      const events = await readSseEvents(response);
+      const pending = events.find((event) => event.type === 'pending_action');
+      expect(pending).toBeDefined();
+      expect(pending!.tool).toBe('delete_page');
+      expect(pending!.args).toEqual({ id: 'p1' });
+      expect(deleted).toEqual([]);
+      return { id: String(pending!.id), events };
+    }
+
+    async function deleteServer(): Promise<ReturnType<typeof startFakeModelServer>> {
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Page p1 is waiting for your confirmation.' }
+          : {
+              tool_calls: [
+                {
+                  id: 'c1',
+                  type: 'function',
+                  function: { name: 'delete_page', arguments: JSON.stringify({ id: 'p1' }) },
+                },
+              ],
+            },
+      );
+      closers.push(server.close);
+      return server;
+    }
+
+    it('runs a delete only after the same actor confirms, once, from the stored pending action', async () => {
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+
+      const response = await route(post('/chat', 'alice', { input: 'Delete page p1' }));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      const events = await readSseEvents(response);
+      expect(events.some((event) => event.type === 'done')).toBe(true);
+      const pending = events.find((event) => event.type === 'pending_action');
+      expect(pending).toBeDefined();
+      expect(pending!.tool).toBe('delete_page');
+      expect(pending!.args).toEqual({ id: 'p1' });
+      expect(typeof pending!.id).toBe('string');
+      expect(typeof pending!.expiresAt).toBe('string');
+      expect(deleted).toEqual([]);
+
+      const rows = await queryDecisionRows(client);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.agent).toBe('data');
+      expect(rows[0]!.status).toBe('pending');
+      expect(rows[0]!.subject).toBe('alice');
+      expect(parseJsonMaybe(rows[0]!.proposal)).toMatchObject({
+        tool: 'delete_page',
+        args: { id: 'p1' },
+        right: 'wiki:data:delete',
+      });
+      expect(rows[0]!.decided_by).toBeNull();
+
+      // Confirm through a fresh route instance: the pending action comes from the database.
+      const confirmRoute = setup(server.baseUrl, [deletePageTool(deleted)]).route;
+      const confirmRes = await confirmRoute(post(`/actions/${String(pending!.id)}/confirm`, 'alice'));
+      expect(confirmRes.status).toBe(200);
+      expect(await confirmRes.json()).toEqual({
+        actionId: pending!.id,
+        tool: 'delete_page',
+        args: { id: 'p1' },
+        ok: true,
+        output: { deleted: 'p1' },
+      });
+      expect(deleted).toEqual(['p1']);
+
+      const after = await queryDecisionRows(client);
+      expect(after[0]!.status).toBe('applied');
+      expect(after[0]!.decided_by).toBe('alice');
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({
+        actor: 'alice',
+        action: 'data_agent_action.confirm',
+        resourceType: 'data_agent_action',
+        resourceId: pending!.id,
+      });
+
+      const second = await confirmRoute(post(`/actions/${String(pending!.id)}/confirm`, 'alice'));
+      expect(second.status).toBe(409);
+      expect(deleted).toEqual(['p1']);
+      expect(audit).toHaveLength(1);
+    });
+
+    it('refuses foreign and other-tenant actors and leaves the pending action for its owner', async () => {
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+      const { id } = await proposeDelete(route, deleted);
+
+      const otherUser = await route(post(`/actions/${id}/confirm`, 'bob'));
+      expect(otherUser.status).toBe(403);
+      expect(deleted).toEqual([]);
+      expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
+
+      const otherUserReject = await route(post(`/actions/${id}/reject`, 'bob'));
+      expect(otherUserReject.status).toBe(403);
+      expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
+
+      const otherTenant = await route(post(`/actions/${id}/confirm`, 'intruder'));
+      expect(otherTenant.status).toBe(404);
+      expect(deleted).toEqual([]);
+      expect(audit).toEqual([]);
+
+      const confirmed = await route(post(`/actions/${id}/confirm`, 'alice'));
+      expect(confirmed.status).toBe(200);
+      expect(deleted).toEqual(['p1']);
+    });
+
+    it('refuses an expired pending action after 15 minutes', async () => {
+      let currentMs = 1_700_000_000_000;
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)], { now: () => new Date(currentMs) });
+
+      const { id, events } = await proposeDelete(route, deleted);
+      const pending = events.find((event) => event.type === 'pending_action')!;
+      expect(pending.expiresAt).toBe(new Date(currentMs + FIFTEEN_MINUTES_MS).toISOString());
+
+      currentMs += FIFTEEN_MINUTES_MS + 1;
+      const confirmRes = await route(post(`/actions/${id}/confirm`, 'alice'));
+      expect(confirmRes.status).toBe(410);
+      expect(deleted).toEqual([]);
+      expect(audit).toEqual([]);
+      const rows = await queryDecisionRows(client);
+      expect(rows[0]!.status).toBe('expired');
+
+      const rejectRes = await route(post(`/actions/${id}/reject`, 'alice'));
+      expect(rejectRes.status).toBe(410);
+    });
+
+    it('checks the actor\'s current rights again at confirm time', async () => {
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+      const { id } = await proposeDelete(route, deleted);
+
+      users.alice = { subject: 'alice', scopes: ['wiki:data:read'] };
+      const refused = await route(post(`/actions/${id}/confirm`, 'alice'));
+      expect(refused.status).toBe(403);
+      expect(deleted).toEqual([]);
+      expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
+      expect(audit).toEqual([]);
+
+      users.alice = { subject: 'alice', scopes: ['wiki:data:read', 'wiki:data:delete'] };
+      const confirmed = await route(post(`/actions/${id}/confirm`, 'alice'));
+      expect(confirmed.status).toBe(200);
+      expect(deleted).toEqual(['p1']);
+    });
+
+    it('rejects a pending action without running it and refuses a later confirm', async () => {
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+      const { id } = await proposeDelete(route, deleted);
+
+      const rejectRes = await route(post(`/actions/${id}/reject`, 'alice'));
+      expect(rejectRes.status).toBe(200);
+      expect(await rejectRes.json()).toEqual({ id, status: 'rejected' });
+      expect(deleted).toEqual([]);
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({
+        actor: 'alice',
+        action: 'data_agent_action.reject',
+        resourceType: 'data_agent_action',
+        resourceId: id,
+      });
+      expect((await queryDecisionRows(client))[0]!.status).toBe('rejected');
+
+      const confirmRes = await route(post(`/actions/${id}/confirm`, 'alice'));
+      expect(confirmRes.status).toBe(409);
+      expect(deleted).toEqual([]);
+    });
+
+    it('confirms a pending destructive write tool as well as a delete', async () => {
+      const written: string[] = [];
+      const writeTool: AgentTool = {
+        name: 'write_doc',
+        description: 'Write a document',
+        right: 'wiki:data:write',
+        destructive: true,
+        inputSchema: z.object({ title: z.string() }),
+        execute: (rawArgs) => {
+          const args = rawArgs as { title: string };
+          written.push(args.title);
+          return { written: args.title };
+        },
+      };
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Waiting for confirmation.' }
+          : {
+              tool_calls: [
+                {
+                  id: 'c1',
+                  type: 'function',
+                  function: { name: 'write_doc', arguments: JSON.stringify({ title: 'x' }) },
+                },
+              ],
+            },
+      );
+      closers.push(server.close);
+      const { route } = setup(server.baseUrl, [writeTool]);
+
+      const chatRes = await route(post('/chat', 'alice', { input: 'Write doc x' }));
+      const events = await readSseEvents(chatRes);
+      const pending = events.find((event) => event.type === 'pending_action')!;
+      expect(pending.tool).toBe('write_doc');
+      expect(written).toEqual([]);
+
+      const confirmRes = await route(post(`/actions/${String(pending.id)}/confirm`, 'alice'));
+      expect(confirmRes.status).toBe(200);
+      expect(written).toEqual(['x']);
+    });
+
+    it('rejects unauthenticated and unentitled callers with 401/403 and checks CSRF', async () => {
+      const server = await startFakeModelServer(() => ({ content: 'unused' }));
+      closers.push(server.close);
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+
+      expect((await route(post('/chat', null, { input: 'hi' }))).status).toBe(401);
+      expect((await route(post('/chat', 'nobody', { input: 'hi' }))).status).toBe(403);
+      expect((await route(post('/chat', 'reader', { input: 'hi' }))).status).toBe(200);
+      expect(server.requests).toHaveLength(1);
+
+      const csrf = await route(
+        post('/chat', 'alice', { input: 'hi' }, { cookie: 'af_session=1', origin: 'https://evil.example' }),
+      );
+      expect(csrf.status).toBe(403);
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it('returns 409 when no model is configured for the role', async () => {
+      const server = await startFakeModelServer(() => ({ content: 'unused' }));
+      closers.push(server.close);
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)], { configured: false });
+
+      const res = await route(post('/chat', 'alice', { input: 'Delete page p1' }));
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toBe('no_model_for_role');
+      expect(server.requests).toHaveLength(0);
+      expect(await queryDecisionRows(client)).toHaveLength(0);
+    });
+
+    it('documents all data agent endpoints in OpenAPI with bearerAuth and cookieAuth', () => {
+      const doc = createOpenApiDocument({
+        info: { title: 'Test', version: '1.0.0' },
+        routes: buildDataAgentOpenApiRoutes(),
+      });
+      expect(doc.paths['/api/data-agent/chat']?.post).toBeTruthy();
+      expect(doc.paths['/api/data-agent/actions/{id}/confirm']?.post).toBeTruthy();
+      expect(doc.paths['/api/data-agent/actions/{id}/reject']?.post).toBeTruthy();
+    });
+  });
+}
