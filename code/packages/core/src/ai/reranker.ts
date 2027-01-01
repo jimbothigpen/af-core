@@ -37,7 +37,7 @@ export interface RerankOptions {
   documents: readonly string[];
   /** Optional per-document id returned alongside each result. */
   documentIds?: readonly string[];
-  /** Use this model for this call (the configured model and fallback are not asked). */
+  /** Use this model for this call (the configured model is not asked). */
   model?: ChatModel | RerankEndpoint;
   /** Override the hard timeout. */
   timeoutMs?: number;
@@ -313,42 +313,19 @@ async function rankWithChat(model: ChatModel, input: RankInput): Promise<Ranking
   return { order };
 }
 
-/** Asks the models in turn until one orders the documents. */
-async function rankWithFirst(
-  models: readonly (ChatModel | RerankEndpoint)[],
-  input: RankInput,
-): Promise<Ranking> {
-  let last: Ranking = { reason: 'failed' };
-  for (const [position, model] of models.entries()) {
-    try {
-      last = isEndpoint(model) ? await rankWithEndpoint(model, input) : await rankWithChat(model, input);
-    } catch (error) {
-      if (input.signal.aborted || position === models.length - 1) throw error;
-      continue;
-    }
-    // A busy endpoint is not a wrong kind of model: do not add load elsewhere.
-    if (last.order || last.reason === 'busy') break;
-  }
-  return last;
-}
-
 /**
  * Creates a fail-open reranker.
  *
- * `defaultModel` is a chat model or a {@link RerankEndpoint}. For a role that
- * may name either kind, pass the endpoint and `fallbackModel`, the same model
- * as a chat model: it is asked when the endpoint cannot rerank.
+ * `defaultModel` is a chat model or a {@link RerankEndpoint}; it is called
+ * through `complete` or `/rerank` accordingly. No other model is asked.
  *
  * When no `model` is supplied (or no model is configured anywhere), every call
  * is a no-op skip that preserves input order. A model that cannot rerank gives
  * the input order with `failOpen: true` and a `reason`.
  */
-export function createReranker(
-  defaultModel?: ChatModel | RerankEndpoint,
-  fallbackModel?: ChatModel,
-): Reranker {
+export function createReranker(defaultModel?: ChatModel | RerankEndpoint): Reranker {
   return {
-    model: fallbackModel ?? (defaultModel && isChatModel(defaultModel) ? defaultModel : undefined),
+    model: defaultModel && isChatModel(defaultModel) ? defaultModel : undefined,
     async rerank(options: RerankOptions): Promise<RerankResult> {
       if (options.signal?.aborted) {
         throw options.signal.reason ?? new Error('aborted');
@@ -372,11 +349,9 @@ export function createReranker(
         };
       }
 
-      const configured = options.model ? [options.model] : [defaultModel, fallbackModel];
-      const supplied = configured.filter((model) => model !== undefined);
-      const models = supplied.filter((model) => isEndpoint(model) || isChatModel(model));
-      if (models.length === 0) {
-        const unsupported = supplied.length > 0;
+      const model = options.model ?? defaultModel;
+      if (!model || !(isEndpoint(model) || isChatModel(model))) {
+        const unsupported = model !== undefined;
         return {
           results: original,
           reranked: false,
@@ -407,15 +382,12 @@ export function createReranker(
       const timeoutMs = options.timeoutMs ?? RERANK_TIMEOUT_MS;
 
       try {
+        const input = { query: options.query, documents: truncated, maxDocChars, timeoutMs };
         const ranking = await runWithTimeout(
           (signal) =>
-            rankWithFirst(models, {
-              query: options.query,
-              documents: truncated,
-              maxDocChars,
-              timeoutMs,
-              signal,
-            }),
+            isEndpoint(model)
+              ? rankWithEndpoint(model, { ...input, signal })
+              : rankWithChat(model, { ...input, signal }),
           timeoutMs,
           options.signal,
           budgetMs,

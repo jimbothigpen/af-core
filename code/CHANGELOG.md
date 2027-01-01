@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Non-breaking** (`@agent-fabric/core`): `createReranker` also takes a `/rerank` model (new type `RerankEndpoint`; `RerankerClient` of `@agent-fabric/models` is one) and, as second argument, a chat model that is asked when `/rerank` cannot rerank. A model with neither method now gives `failOpen: true` with `reason: 'unsupported_model'` (was a skip with `no_model`).
+- **Non-breaking** (`@agent-fabric/core`): `createReranker` also takes a `/rerank` model (new type `RerankEndpoint`; `RerankerClient` of `@agent-fabric/models` is one). It takes one model, and no other model is asked when that one fails. A model with neither method now gives `failOpen: true` with `reason: 'unsupported_model'` (was a skip with `no_model`).
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
 - **Non-breaking** (`@agent-fabric/core`): the published package contains the adoption and upgrade guides; read them in `node_modules/@agent-fabric/core/docs/adoption/`.
 

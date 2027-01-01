@@ -816,15 +816,15 @@ describe('core createReranker with RerankerClient', () => {
     expect(await order(createReranker(server(200)))).toEqual({ failOpen: false, order: [3, 2, 1, 0] });
   });
 
-  it('reorders with a chat model whose server refuses /rerank', async () => {
+  it('reorders with a chat model', async () => {
     const model = chat('{"scores":[{"index":1,"score":1}]}');
-    expect(await order(createReranker(server(404), model))).toEqual({ failOpen: false, order: [1, 0, 2, 3] });
+    expect(await order(createReranker(model))).toEqual({ failOpen: false, order: [1, 0, 2, 3] });
   });
 
-  it('reports a model that can do neither', async () => {
-    expect(await order(createReranker(server(404), chat('cannot')))).toEqual({
+  it('keeps the input order when the server refuses /rerank', async () => {
+    expect(await order(createReranker(server(404)))).toEqual({
       failOpen: true,
-      reason: 'failed',
+      reason: 'HTTP 404',
       order: [0, 1, 2, 3],
     });
   });

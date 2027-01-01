@@ -21,7 +21,7 @@ Requires Node.js `>=22.18.0`. `@huggingface/transformers` is an optional peer de
 
 ## Core AI Adapters
 
-- A `RerankerClient` can be passed to `createReranker` of `@agent-fabric/core/ai` as its `/rerank` model, with a chat model as the second argument for roles that may name either kind.
+- A `RerankerClient` can be passed to `createReranker` of `@agent-fabric/core/ai` as its one model, a `/rerank` model. A failed rerank keeps the input order; no other model is asked.
 - `toChatModel(provider, modelId, options?: CoreAdapterOptions): ChatModel` — Adapts a `BaseModelProvider` or `ActiveModelProvider` to the `@agent-fabric/core/ai` `ChatModel` interface (`complete` and `stream`), forwarding `options?.timeoutMs` and `options?.signal` alongside per-request `AbortSignal`s.
 - `toEmbedder(provider, modelId, options?: CoreAdapterOptions): EmbeddingModel` — Adapts a `BaseModelProvider` or `ActiveModelProvider` to the `@agent-fabric/core/ai` `EmbeddingModel` interface (`embed`), composing `options?.timeoutMs` and `options?.signal` with per-request cancellation.
 

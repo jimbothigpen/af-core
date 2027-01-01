@@ -262,17 +262,15 @@ file of the service, the proxy included, has its own `timingSafeEqual` or
 
 ## Reranking
 
-`createReranker` from `@agent-fabric/core/ai` takes a chat model or a `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). When the `reranker` role may name either kind, pass both forms of the same model; the chat model is asked when `/rerank` cannot rerank:
+`createReranker` from `@agent-fabric/core/ai` takes one model: a chat model, or a `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). Pass the form that matches the model the `reranker` role names; it is called through chat or `/rerank` accordingly:
 
 ```ts
-const reranker = createReranker(
-  new RerankerClient({ baseUrl, apiKey, model }),
-  new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey }), model),
-);
+const reranker = createReranker(new RerankerClient({ baseUrl, apiKey, model }));
+// For a chat model: createReranker(new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey }), model))
 const { results, failOpen, reason } = await reranker.rerank({ query, documents });
 ```
 
-With a chat model in that role, every call first makes one refused `/rerank` request. Reranking is fail-open: when no model can rerank, `results` keep the input order, `failOpen` is `true` and `reason` says why. Check `failOpen` and log or report it. Scores from `/rerank` are those of the server and can lie outside `[0, 1]`.
+Reranking is fail-open: when the model fails or cannot rerank, `results` keep the input order, `failOpen` is `true` and `reason` says why. No other model is asked. Check `failOpen` and log or report it. Scores from `/rerank` are those of the server and can lie outside `[0, 1]`.
 
 ## Agent Streaming
 
