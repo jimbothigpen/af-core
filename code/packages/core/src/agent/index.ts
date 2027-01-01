@@ -185,6 +185,7 @@ export type {
   AgentStepTrace,
   AgentStream,
   AgentTool,
+  AgentToolActor,
   AgentToolContext,
   AgentToolResult,
   ChatMessage,

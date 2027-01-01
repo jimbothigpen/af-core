@@ -26,8 +26,9 @@ The role `admin` covers every right. Core does not give signed-in people data ri
 
 ## 3. Declare tools and knowledge
 
-- `tools` is a list of `AgentTool`: `name`, `description`, `inputSchema` (Zod), `right`, `execute`, and optionally `readOnly` and `destructive`. `execute` gets the `tenantId` of the caller in its second argument; use it.
+- `tools` is a list of `AgentTool`: `name`, `description`, `inputSchema` (Zod), `right`, `execute`, and optionally `readOnly` and `destructive`. `execute` gets the `tenantId` and the `actor` of the caller in its second argument; use them.
 - A tool with the right verb `delete`, or with `destructive: true`, runs only after the person who asked confirms it. Mark other writes `destructive: true` when they need that too. In Assistant runs that offer any saved MCP tool, every local write (including create and update) waits for confirmation; without an offered saved MCP tool, ordinary writes still run immediately. The confirmation shows the tool and its arguments/target, with secrets redacted.
+- `actor` holds the signed-in person's `subject`, `roles`, `scopes` and `grants`; for a confirmed action it is the person confirming, with the rights held then. Use it to record who wrote, to show each person only their own data, or to require a finer right. Never take the person from the tool's arguments: the model writes those. `actor` and `subject` are optional in the type, so refuse a write without a `subject`.
 - `knowledge` is a list of `AgentSkill` (`name`, `description`, `body` in Markdown). It is optional.
 
 `createServiceAgents` throws `DataAgentToolError` for:

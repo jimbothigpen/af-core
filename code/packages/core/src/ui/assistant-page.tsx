@@ -11,7 +11,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { SettingsAgentDiff } from '../agent/settingsAgent.js';
-import { AssistantChat, type AssistantChatTransport } from './assistant-chat.js';
+import { AssistantChat, type AssistantActionDecision, type AssistantChatTransport } from './assistant-chat.js';
 import { cx } from './cx.js';
 import { Button } from './primitives.js';
 import { readApiError } from './read-api-error.js';
@@ -140,10 +140,23 @@ function ProposalCard({ proposal, basePath }: { proposal: Proposal; basePath: st
   );
 }
 
-function ActionCard({ action, basePath }: { action: PendingAction; basePath: string }): ReactNode {
+function ActionCard({
+  action,
+  basePath,
+  onDecided,
+}: {
+  action: PendingAction;
+  basePath: string;
+  onDecided: (id: string, decision: AssistantActionDecision) => void;
+}): ReactNode {
   const [state, setState] = useState<CardState>('pending');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+
+  const settle = (next: AssistantActionDecision): void => {
+    setState(next);
+    onDecided(action.id, next);
+  };
 
   const decide = async (decision: 'confirm' | 'reject'): Promise<void> => {
     setBusy(true);
@@ -156,25 +169,25 @@ function ActionCard({ action, basePath }: { action: PendingAction; basePath: str
       });
       if (response.ok) {
         if (decision === 'reject') {
-          setState('rejected');
+          settle('rejected');
           setMessage('Rejected. Nothing was run.');
         } else {
           const body = (await response.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
           if (body?.ok === true) {
-            setState('applied');
+            settle('applied');
             setMessage('Done.');
           } else {
             // The confirmation is used up, so there is no second try.
-            setState('failed');
+            settle('failed');
             setMessage(typeof body?.error === 'string' ? `Failed: ${body.error}` : 'The result is unknown.');
           }
         }
       } else if (response.status === 410) {
-        setState('expired');
+        settle('expired');
         setMessage('Expired. Nothing was run.');
       } else {
         // A server fault may pass, so the buttons stay; a refusal is final.
-        if (response.status < 500 && response.status !== 429) setState('failed');
+        if (response.status < 500 && response.status !== 429) settle('failed');
         setMessage(await readApiError(response));
       }
     } catch (error) {
@@ -225,6 +238,7 @@ export function AssistantPage({
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [actions, setActions] = useState<PendingAction[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [decisions, setDecisions] = useState<Record<string, AssistantActionDecision>>({});
   const [noModel, setNoModel] = useState(false);
 
   useEffect(() => {
@@ -282,6 +296,7 @@ export function AssistantPage({
         className="min-w-0 flex-1"
         greeting="Ask about your data or the settings of this service. A deletion waits until you press Confirm, a settings change until you press Apply."
         transport={transport}
+        decisions={decisions}
         onEvent={(event: unknown) => {
           if (isProposal(event)) setProposals((current) => [...current, event]);
           if (isPendingAction(event)) setActions((current) => [...current, event]);
@@ -291,7 +306,12 @@ export function AssistantPage({
           <ProposalCard key={proposal.id} proposal={proposal} basePath={base} />
         ))}
         {actions.map((action) => (
-          <ActionCard key={action.id} action={action} basePath={base} />
+          <ActionCard
+            key={action.id}
+            action={action}
+            basePath={base}
+            onDecided={(id, decision) => setDecisions((current) => ({ ...current, [id]: decision }))}
+          />
         ))}
       </AssistantChat>
     </div>
