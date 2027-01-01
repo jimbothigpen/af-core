@@ -5,6 +5,9 @@
 ### Changed
 
 - **Breaking** (`@agent-fabric/verify`): the new default check `model-roles` fails every service that depends on `@agent-fabric/core`, web interface or not, when a standard model role (`agent`, `utility`, `embedding`, `reranker`, `decision`, `stt`, `tts`, `ocr`, `pii_guard`) is not declared in its settings; `unused` is never a reason. `defineModelRoles` always includes them; a `defineRoleCatalogue` or `defineServiceRoles` list must name every standard role or spread `STANDARD_MODEL_ROLES`. Add the roles, or an approved exception (`modelRoles.exceptions`: `id`, `reason`, `approvedBy`) in `af-verify.json`.
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createReranker` also takes a `/rerank` model (new type `RerankEndpoint`; `RerankerClient` of `@agent-fabric/models` is one) and, as second argument, a chat model that is asked when `/rerank` cannot rerank. A model with neither method now gives `failOpen: true` with `reason: 'unsupported_model'` (was a skip with `no_model`).
 
 ## 0.4.27 — 2027-01-01
 

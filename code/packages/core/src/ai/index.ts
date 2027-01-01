@@ -107,7 +107,7 @@ export {
   RERANK_TIMEOUT_MS,
   createReranker,
 } from './reranker.js';
-export type { RerankItem, RerankOptions, RerankResult, Reranker } from './reranker.js';
+export type { RerankEndpoint, RerankItem, RerankOptions, RerankResult, Reranker } from './reranker.js';
 
 export { EMBED_BATCH_SIZE, EMBED_TIMEOUT_MS, createEmbedder } from './embeddings.js';
 export type { EmbedOptions, EmbedResult, Embedder } from './embeddings.js';
