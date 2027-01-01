@@ -5,6 +5,8 @@ import { z } from 'zod';
 import {
   createAssistantEntryRoutes,
   createAssistantRoutes,
+  parseSse,
+  type AgentTool,
   type AssistantRoutesOptions,
 } from '../../src/agent/index.js';
 import { createActor } from '../../src/auth/index.js';
@@ -282,13 +284,13 @@ describe('Assistant with saved MCP servers', () => {
   });
 
   describe('through the one Assistant entry', () => {
-    const entry = (beforeModelCall?: () => void) =>
+    const entry = (beforeModelCall?: () => void, tools: AgentTool[] = []) =>
       createAssistantEntryRoutes({
         settings: options(),
         data: {
           db: db.client,
           service: 'svc',
-          tools: [],
+          tools,
           ...(beforeModelCall ? { beforeModelCall } : {}),
           modelRoles: { resolveRole: () => model },
           authorize,
@@ -310,6 +312,54 @@ describe('Assistant with saved MCP servers', () => {
       expect(calls).toEqual(['fake_search']);
       expect(body).toContain('found it');
       expect(errors).toEqual([]);
+    });
+
+    it.each(['create_page', 'update_page'])('holds %s for confirmation beside saved MCP tools and shows the target and value with secrets redacted', async (name) => {
+      await registry.insert(server());
+      const written: unknown[] = [];
+      const args = { id: 'p1', text: 'replacement', host: '192.0.2.10', apiKey: 'not-a-real-key' };
+      const tools: AgentTool[] = [{
+        name,
+        description: 'Write a page',
+        right: 'svc:data:write',
+        inputSchema: z.object({ id: z.string(), text: z.string(), host: z.string(), apiKey: z.string() }),
+        execute: (value) => { written.push(value); return { ok: true }; },
+      }];
+      model.push(
+        completion({ content: null, toolCalls: [{ id: 'c1', name: 'mcp_shared_search__fake_search', arguments: '{}' }] }),
+        completion({ content: null, toolCalls: [{ id: 'c2', name, arguments: JSON.stringify(args) }] }),
+        completion(),
+      );
+      const route = entry(undefined, tools);
+      const response = await route(request('alice'));
+      const events: Array<Record<string, unknown>> = [];
+      for await (const frame of parseSse(response.body!)) events.push(frame as unknown as Record<string, unknown>);
+      expect(written).toEqual([]);
+      const pending = events.find((event) => event.type === 'pending_action')!;
+      expect(pending).toMatchObject({ tool: name, args: { ...args, apiKey: '[REDACTED]' } });
+      expect(JSON.stringify(pending.args)).toContain('id');
+      expect(JSON.stringify(pending.args)).toContain('replacement');
+      expect(JSON.stringify(pending.args)).not.toContain('not-a-real-key');
+      const confirm = await route(new Request(`${BASE}/actions/${String(pending.id)}/confirm`, {
+        method: 'POST', headers: { authorization: 'Bearer alice' },
+      }));
+      expect(confirm.status).toBe(200);
+      expect(written).toEqual([args]);
+    });
+
+    it('keeps ordinary writes immediate when no saved MCP tool is offered', async () => {
+      await registry.insert(server({ allowedTools: ['fake_write'] }));
+      let written = 0;
+      model.push(
+        completion({ content: null, toolCalls: [{ id: 'c1', name: 'create_page', arguments: '{}' }] }),
+        completion(),
+      );
+      const body = await chat('alice', entry(undefined, [{
+        name: 'create_page', description: 'Create', right: 'svc:data:write', inputSchema: z.object({}),
+        execute: () => { written += 1; return { ok: true }; },
+      }]));
+      expect(written).toBe(1);
+      expect(body).not.toContain('pending_action');
     });
 
     it('gives the settings agent the same tools', async () => {

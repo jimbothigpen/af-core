@@ -127,7 +127,12 @@ async function dataChat(
     request,
     {
       ...counted,
-      tools: [...data.tools, ...mcp.tools.map((tool) => ({ ...tool, right }))],
+      tools: [
+        ...data.tools.map((tool) => tool.right?.trim().endsWith(':read')
+          ? tool
+          : { ...tool, destructive: true }),
+        ...mcp.tools.map((tool) => ({ ...tool, right })),
+      ],
       additionalInstructions: [data.additionalInstructions, MCP_TOOLS_INSTRUCTIONS].filter(Boolean).join('\n\n'),
     },
     history,

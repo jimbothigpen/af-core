@@ -350,16 +350,17 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(deleted).toEqual(['p1']);
     });
 
-    it('refuses a confirmation by an actor without a subject', async () => {
+    it.each(['confirm', 'reject'])('refuses %s by an actor without a subject', async (decision) => {
       users.anonymous = { subject: '', scopes: ['wiki:data:read', 'wiki:data:delete'] };
       const server = await deleteServer();
       const deleted: string[] = [];
       const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
       const { id } = await proposeDelete(route, deleted, 'anonymous');
 
-      const confirmRes = await route(post(`/actions/${id}/confirm`, 'anonymous'));
+      const confirmRes = await route(post(`/actions/${id}/${decision}`, 'anonymous'));
 
       expect(confirmRes.status).toBe(403);
+      expect(audit).toEqual([]);
       expect(deleted).toEqual([]);
       expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
     });
@@ -386,6 +387,24 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(events.some((event) => event.type === 'done' || event.type === 'pending_action')).toBe(false);
       expect(await queryDecisionRows(client)).toEqual([]);
       expect(deleted).toEqual([]);
+    });
+
+    it('does not deny an earlier write when a later delete cannot be prepared', async () => {
+      const written: string[] = [];
+      const server = await startFakeModelServer((_req, index) => index === 0
+        ? { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'write_page', arguments: '{"id":"p1"}' } }] }
+        : { tool_calls: [{ id: 'c2', type: 'function', function: { name: 'delete_page', arguments: '{"id":"p1' } }] });
+      closers.push(server.close);
+      const { route } = setup(server.baseUrl, [{
+        name: 'write_page', description: 'Write', right: 'wiki:data:write', inputSchema: z.object({ id: z.string() }),
+        execute: (args) => { written.push((args as { id: string }).id); return { ok: true }; },
+      }, deletePageTool([])]);
+      const events = await readSseEvents(await route(post('/chat', 'alice', { input: 'Write then delete p1' })));
+      expect(written).toEqual(['p1']);
+      const errors = events.filter((event) => event.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0]!.error)).toContain('could not be prepared');
+      expect(String(errors[0]!.error)).not.toContain('Nothing was changed');
     });
 
     it('records the redacted tool arguments in the audit entry of a confirmed delete', async () => {

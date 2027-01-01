@@ -412,7 +412,7 @@ export async function handleDataAgentChat(
       options.tools.some((tool) => tool.name.trim() === name &&
         (tool.destructive === true || tool.right?.trim().endsWith(':delete')));
     const unreadableArguments = () => {
-      const message = 'The action could not be prepared: its arguments were cut off or unreadable. Nothing was changed.';
+      const message = 'The action could not be prepared: its arguments were cut off or unreadable.';
       report(options, new Error(message), 'chat');
       return { event: 'error', data: JSON.stringify({ type: 'error', error: message, finishReason: 'error' }) };
     };
@@ -488,7 +488,7 @@ export async function handleDataAgentChat(
                 id: spec.id,
                 expiresAt: expiresAt.toISOString(),
                 tool: spec.tool,
-                args: spec.args,
+                args: redactSensitiveFields(spec.args),
               }),
             };
           }
@@ -526,8 +526,8 @@ async function loadOwnedPendingAction(
   if (!row || !action || row.agent !== DATA_AGENT_KEY || row.version !== DATA_AGENT_VERSION || action.service !== options.service) {
     return apiError(404, 'not_found', 'Pending action not found', { headers: NO_STORE_HEADERS });
   }
-  if (step === 'confirm' && !actor.subject) {
-    return apiError(403, 'forbidden', 'Confirming an action needs an actor with a subject', {
+  if (!actor.subject) {
+    return apiError(403, 'forbidden', 'Deciding an action needs an actor with a subject', {
       headers: NO_STORE_HEADERS,
     });
   }
