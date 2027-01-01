@@ -300,7 +300,7 @@ describe('createServiceAgents', () => {
   it('shows the model placeholders and holds a pending action with the real values', async () => {
     const jane = 'jane.doe@example.com';
     env.AF_WIKI_ROLE_PII_GUARD = 'guard-model';
-    const { assistant } = createServiceAgents(options());
+    const { assistant, chatCompletions } = createServiceAgents(options());
     calls = [{ name: 'delete_page', args: { id: '[EMAIL_1]' } }];
     const data = await events(
       await assistant(send('/api/assistant/chat', 'user', { input: `Delete the page of ${jane}` })),
@@ -312,11 +312,21 @@ describe('createServiceAgents', () => {
     expect(JSON.stringify(data)).not.toContain('[EMAIL_1]');
     const pending = data.find((event) => event.type === 'pending_action')!;
     // The held action is the action itself: nothing of the mapping is stored with it.
-    const rows = await db.prepare('SELECT * FROM af_agent_decisions').all();
+    const rows = (db as Extract<DbClient, { backend: 'sqlite' }>).sqlite.prepare('SELECT * FROM af_agent_decisions').all();
+    expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain('[EMAIL_1]');
     const confirmed = await assistant(send(`/api/assistant/actions/${String(pending.id)}/confirm`, 'user'));
     expect(confirmed.status).toBe(200);
     expect(deleted).toEqual([jane]);
+
+    requests = [];
+    const completion = await chatCompletions(
+      send('/api/v1/chat/completions', 'user', { messages: [{ role: 'user', content: `Delete the page of ${jane}` }] }),
+    );
+    const text = await completion.text();
+    expect(text).toContain(jane);
+    expect(text).not.toContain('[EMAIL_1]');
+    expect(JSON.stringify(requests.filter((request) => request.model !== 'guard-model'))).not.toContain(jane);
   });
 
   it('uses the model saved for the role over the environment', async () => {

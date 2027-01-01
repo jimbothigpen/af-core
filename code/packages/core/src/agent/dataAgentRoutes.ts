@@ -10,9 +10,9 @@
  * Confirm and reject write an audit row.
  */
 
+import type { AgentModelRoles } from './piiRun.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
 import { writeAuditLog, type AuditEntryInput, type AuditStore } from '../auth/audit.js';
 import { assertCsrf, type CsrfConfig } from '../auth/csrf.js';
@@ -67,7 +67,7 @@ export interface DataAgentRoutesOptions {
   db: DbClient;
   service: string;
   tools: readonly AgentTool[];
-  modelRoles: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles: AgentModelRoles;
   authorize: DataAgentAuthorize;
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
   modelRole?: string;

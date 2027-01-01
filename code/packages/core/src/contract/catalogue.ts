@@ -2060,6 +2060,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/models': ['PiiUnavailableError', 'scrubPii'],
       '@agent-fabric/models/pii-guard': ['PiiUnavailableError', 'scrubPii'],
+      '@agent-fabric/core/ai': [
+        'PII_GUARD_SYSTEM_PROMPT',
+        'PiiUnavailableError',
+        'createPiiRestorer',
+        'parsePiiGuardReply',
+        'piiRestoreMapping',
+      ],
+      '@agent-fabric/core/agent': ['piiGuardFromRoles'],
     },
     appliesWhen: 'The service scrubs personally identifiable information from text before model or storage use.',
     replaces: ['custom regex PII redactors', 'presidio clients'],

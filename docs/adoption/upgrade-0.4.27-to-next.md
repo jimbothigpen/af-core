@@ -356,6 +356,47 @@ These still throw `PiiUnavailableError` unless the slot has `failOpen: true`:
 
 If your service relied on the error to stop unchecked text while no model is chosen, check before the call that `roles.getSlot('pii_guard').targets` is not empty, and refuse the text yourself.
 
+## Personal data: the model sees placeholders, tools get the real values
+
+**Agents of core.** Nothing to change for `createServiceAgents`, or for the settings and data agents with roles from `defineModelRoles` / `defineRoleCatalogue`: when `pii_guard` has a model they use it. Expect one guard call for each different message and tool result of a run. The agent's own system prompt and tool definitions are not sent to the guard. If you pass your own `modelRoles` with only `resolveRole`, there is no guard; add `getSlot`.
+
+**Your own `createAgentRunner`.** Pass the guard, and stop scrubbing inside your `ChatModel`:
+
+```ts
+import { createAgentRunner, piiGuardFromRoles, type AgentModelRoles, type AgentRunnerConfig } from '@agent-fabric/core/agent';
+
+declare const config: AgentRunnerConfig;
+declare const roles: AgentModelRoles;
+
+createAgentRunner({ ...config, piiGuard: () => piiGuardFromRoles(roles) });
+```
+
+**A service that calls `scrubPii` itself.** Its placeholders are only as good as the way back. Restore every text that leaves the model, before a tool runs or a person reads it:
+
+```ts
+import { createPiiRestorer } from '@agent-fabric/core/ai';
+import type { ChatModel, ChatToolCall } from '@agent-fabric/core/ai';
+import { scrubPii, type ModelSlotRunner } from '@agent-fabric/models';
+
+declare const input: string;
+declare const runner: ModelSlotRunner;
+declare const model: ChatModel;
+declare const toolCall: ChatToolCall;
+
+const scrubbed = await scrubPii(input, runner);
+const answer = await model.complete({ messages: [{ role: 'user', content: scrubbed.text }] });
+const restorer = createPiiRestorer(scrubbed.mapping ?? {});
+restorer.restore(answer.content ?? '');    // a whole reply
+restorer.restoreJson(toolCall.arguments);  // tool arguments (JSON text)
+const stream = restorer.stream();          // a streamed reply: push(chunk) …, then flush()
+```
+
+- Keep `mapping` in memory for the one request. Never store or log it. A spread copy of the result (`{ ...scrubbed }`) does not have it.
+- Each call numbers its placeholders from 1. Do not merge the mappings of several calls: use `piiGuard` of `createAgentRunner` for a conversation.
+- `mapping` is empty when the values cannot be found: the guard changed other words, or two placeholders have nothing between them. A placeholder that stands for two values, or that your text already held, is left out. Check that no placeholder is left before a write.
+
+**Holding an action for confirmation.** Restore the arguments first and hold them as your service holds any action. Do not hold the mapping.
+
 ## Breaking: reranking uses rerank models only
 
 `createReranker` takes one `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). It no longer ranks with a chat model.
