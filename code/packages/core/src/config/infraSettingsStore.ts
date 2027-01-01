@@ -78,7 +78,7 @@ function assertValue(name: string, value: unknown, current: unknown): void {
 }
 
 /** Refuses the field combinations no Redis client can be built from, or that would connect to localhost unasked. */
-function assertUsableRedis(section: InfraSection): void {
+function assertUsableRedis(section: InfraSection, current: InfraSection): void {
   const { backend, sentinelHosts } = section;
   const url = String(section.url ?? '').trim();
   const host = String(section.host ?? '').trim();
@@ -87,7 +87,8 @@ function assertUsableRedis(section: InfraSection): void {
   // A port alone means localhost, as the runtime reads it.
   const port = Number(section.port);
   const hasPort = Number.isInteger(port) && port > 0 && port <= 65_535;
-  if (backend === 'standalone' && !url && !host && !hasPort) {
+  const hadAddress = [current.url, current.host].some((value) => String(value ?? '').trim());
+  if (backend === 'standalone' && !url && !host && (!hasPort || hadAddress)) {
     throw invalid('Enter redis.url: the standalone backend needs a server address');
   }
   if (backend === 'sentinel' || (!backend && sentinelHosts)) {
@@ -117,7 +118,7 @@ function resolveSection(name: Section, incoming: unknown, saved: InfraConfig, en
     (key) => current[key] && (incoming[key] === undefined || incoming[key] === REDACTED),
   );
   if (moved && reused) throw invalid(`Enter the ${name} secrets again when you change the server address`);
-  if (name === 'redis') assertUsableRedis(next);
+  if (name === 'redis') assertUsableRedis(next, current);
   // Without both keys the S3 client signs with the AWS credentials of this host.
   if (name === 's3' && next.enabled && next.endpoint && (moved || !current.enabled) && !(next.accessKey && next.secretKey)) {
     throw invalid('Enter both s3 keys for a new S3 endpoint');
