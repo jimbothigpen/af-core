@@ -1071,6 +1071,25 @@ describe('OpenAI-compatible server and client', () => {
     })).toEqual([]);
   });
 
+  it('does not take a mapped method/path route list as discovery', () => {
+    expect(aiClient('custom /v1/models discovery', {
+      'src/routes.ts': `export const r = ([['GET','/api/v1/models']] as const).map(([method,path])=>({method,path}));`,
+      'src/routes-plain.ts': `export const routes = [['GET', '/api/v1/models']].map(([method, path]) => ({ method, path }));`,
+    })).toEqual([]);
+  });
+
+  it('still takes requests beside or inside method/path tuples as discovery', () => {
+    expect(aiClient('custom /v1/models discovery', {
+      'src/routes-fetch.ts': `export const r = ([['GET','/api/v1/models']] as const).map(([method,path])=>({method,path}));
+        export const list = () => fetch('/api/v1/models');`,
+      'src/tuple-fetch.ts': `export const requests = [['GET', fetch('/api/v1/models')]];`,
+      'src/mapped-fetch.ts': `export const requests = ([['GET', '/api/v1/models']] as const).map(([method, path]) => fetch(path, { method }));`,
+      'src/tuple-request.ts': `send(['GET', '/api/v1/models']);`,
+      'src/mapped-request.ts': `send(([['GET', '/api/v1/models']] as const).map(([method, path]) => ({ method, path })));`,
+      'src/mapper-effect.ts': `export const routes = [['GET', '/api/v1/models']].map(([method, path]) => ({ method, path: fetch(path) }));`,
+    })).toEqual(['src/mapped-fetch.ts', 'src/mapped-request.ts', 'src/mapper-effect.ts', 'src/routes-fetch.ts', 'src/tuple-fetch.ts', 'src/tuple-request.ts']);
+  });
+
   it('takes a call of /v1/models as discovery', () => {
     expect(aiClient('custom /v1/models discovery', {
       'src/fetch.ts': 'export const list = (baseUrl: string) => fetch(`${baseUrl}/v1/models`);',

@@ -547,6 +547,43 @@ function declaresRoute(node: ts.Node): boolean {
     return parent.name.getText() === 'path' && keys.includes('method') &&
       keys.some((key) => /^(?:summary|description|operationId|tags|responses)$/.test(key));
   }
+  if (t.isArrayLiteralExpression(parent) && parent.elements.length === 2 && parent.elements[1] === node &&
+    /^(?:get|post|put|patch|delete|head|options)$/i.test(literalText(parent.elements[0]) ?? '') &&
+    (literalText(node)?.startsWith('/') ?? false)) {
+    const list = parent.parent;
+    if (t.isArrayLiteralExpression(list)) {
+      let receiver: ts.Node = list;
+      while ((t.isParenthesizedExpression(receiver.parent) || t.isAsExpression(receiver.parent)) &&
+        receiver.parent.expression === receiver) receiver = receiver.parent;
+      const target = receiver.parent;
+      const call = target.parent;
+      if (t.isPropertyAccessExpression(target) && target.expression === receiver && target.name.text === 'map' &&
+        t.isCallExpression(call) && call.expression === target && call.arguments.length === 1 &&
+        t.isVariableDeclaration(call.parent) && call.parent.initializer === call) {
+        const mapper = call.arguments[0]!;
+        if (t.isArrowFunction(mapper) && !mapper.modifiers?.length && mapper.parameters.length === 1) {
+          const parameter = mapper.parameters[0]!;
+          const binding = parameter.name;
+          let body = mapper.body;
+          while (t.isParenthesizedExpression(body)) body = body.expression;
+          if (t.isArrayBindingPattern(binding) && binding.elements.length === 2 &&
+            !parameter.initializer && !parameter.dotDotDotToken && t.isObjectLiteralExpression(body) &&
+            body.properties.length === 2) {
+            return ['method', 'path'].every((key, index) => {
+              const element = binding.elements[index]!;
+              const property = body.properties.find((item) => item.name?.getText() === key);
+              return t.isBindingElement(element) && !element.dotDotDotToken && !element.initializer &&
+                t.isIdentifier(element.name) && property !== undefined &&
+                ((t.isShorthandPropertyAssignment(property) && !property.objectAssignmentInitializer &&
+                  property.name.text === element.name.text) ||
+                  (t.isPropertyAssignment(property) && t.isIdentifier(property.initializer) &&
+                    property.initializer.text === element.name.text));
+            });
+          }
+        }
+      }
+    }
+  }
   if (!t.isCallExpression(parent) || !(literalText(node)?.startsWith('/') ?? false)) return false;
   // OpenAPI helper: `route('get', '/api/v1/models', ...)`.
   if (callee(parent) === 'route' && parent.arguments[1] === node &&
