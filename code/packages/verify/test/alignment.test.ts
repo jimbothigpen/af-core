@@ -1136,8 +1136,8 @@ describe('rights and audit contract used through core', () => {
     const refused = noPlace.filter((id) => id !== 'ui-oauth-consent');
     expect(report.errors).toHaveLength(refused.length);
     const text = report.errors.join('\n');
-    // Three answers the template keeps, although core's part is what the template imports and calls.
-    const inUse = ['bootstrap-config', 'in-memory-rate-limiter', 'reranking'];
+    // Answers the template keeps, although core's part is what the template imports and calls.
+    const inUse = ['bootstrap-config', 'db-pagination', 'in-memory-rate-limiter', 'reranking'];
     for (const id of refused) {
       expect(text).toContain(inUse.includes(id)
         ? `noPlace "${id}" is in use`

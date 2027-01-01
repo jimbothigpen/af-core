@@ -5,6 +5,7 @@
 ### Changed
 
 - **`@agent-fabric/verify`**: `af-verify --alignment` counts an import as a use only when the file reads the imported name; an import the file never reads is dead code and answers nothing.
+- **`@agent-fabric/verify`**, **`@agent-fabric/core`**: `af-verify --alignment` counts `db-pagination` as used when a service mounts core's API key or audit routes, and `webhook-delivery` as used when a service configures `createMcpHandler` event webhooks (`eventOptions.webhooks`). Neither needs an import or a sender of its own.
 - **`@agent-fabric/core`**: catalogue entry `includedIn` names now also match imports from `@agent-fabric/models`. `in-memory-rate-limiter`, `bootstrap-config` and `reranking` are answered as used by a service that reads `createRateLimiter`, `createDbInfraStore` or `rerankDocuments`.
 
 - **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` refuses every `alignment.noPlace` entry unless its id is on core's reviewed allow-list and the id's condition holds. The list has two ids: `af-keys-introspection`, only for the service `af-keys`, and `ui-oauth-consent`, only for a service that is not an OAuth authorization server (it serves no authorization server metadata, `/oauth/authorize` or `/oauth/token`). Every other entry has a place in every `af-` service (chat, model lists, agents, A2A, reranker, speech, OCR), so a service uses core's part for the entry or adds an approved exception (`id`, `reason`, `coreLacks`, `approvedBy`, `files`) in `alignment.exceptions` in `af-verify.json` instead.

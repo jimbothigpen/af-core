@@ -193,6 +193,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves cursor-paginated lists from SQL.',
     replaces: ['OFFSET/LIMIT pagination', 'custom base64 JSON cursor helpers'],
     required: false,
+    // Core's own paged lists: API keys and the audit log.
+    includedIn: [
+      'createApiKeyHandlers',
+      'createApiKeyRoutes',
+      'handleListApiKeys',
+      'createAuditRoutes',
+      'handleListAudit',
+    ],
   }),
   entry({
     id: 'db-text-filter',
@@ -1080,7 +1088,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/net': ['sendWebhook'],
     },
-    appliesWhen: 'The service delivers outbound signed webhook POST requests.',
+    appliesWhen: 'The service delivers outbound signed webhook POST requests, with its own calls or through createMcpHandler event webhooks.',
     replaces: ['custom webhook fetch + HMAC signing'],
     required: false,
   }),

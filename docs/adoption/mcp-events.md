@@ -340,6 +340,8 @@ Services stored callback URLs and webhook secrets in custom tables or plaintext 
 
 ### Core call that replaces it
 
+`af-verify --alignment` counts this configuration as use of the `webhook-delivery` entry.
+
 Configure `eventOptions.webhooks` on `createMcpHandler` with `createSqlWebhookSubscriptionStore` from `@agent-fabric/core/mcp` and `isStillAllowed`. Ensure `authenticate` sets `keyId` (done automatically by `apiKeyAuthToMcp`):
 
 ```ts

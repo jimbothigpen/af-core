@@ -49,7 +49,7 @@ export interface AlignmentItem {
   area: string;
   required: boolean;
   state: AlignmentState;
-  /** Where the entry is imported. */
+  /** Where the entry is imported, or configured. */
   used: string[];
   /** Where an own version was found. */
   own: AlignmentFinding[];
@@ -1156,6 +1156,14 @@ function localFile(from: string, module: string, files: ReadonlySet<string>): st
   return undefined;
 }
 
+/** The file of the service that an import in `from` loads, also through the `@/` of a package inside it. */
+function importedFile(from: string, module: string, known: ReadonlySet<string>, allFiles: ReadonlySet<string>): string | undefined {
+  const root = packageRoot(from, allFiles);
+  if (!root || !module.startsWith('@/')) return localFile(from, module, known);
+  return localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
+    localFile(`${root}package.json`, `./${module.slice(2)}`, known);
+}
+
 /** The packages the catalogue describes. */
 const FABRIC_MODULE_RE = /^@agent-fabric\/(?:core|models)(?:\/|$)/;
 
@@ -1170,18 +1178,177 @@ function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const seen = new Set<Scan>([start]);
   for (const scan of seen) {
     if (scan.imports.some((item) => takes(entry, item))) return true;
-    const root = packageRoot(scan.source.file, allFiles);
     for (const module of loadedModules(scan)) {
-      const target = root && module.startsWith('@/')
-        ? localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
-          localFile(`${root}package.json`, `./${module.slice(2)}`, known)
-        : localFile(scan.source.file, module, known);
+      const target = importedFile(scan.source.file, module, known, allFiles);
       const next = target ? byFile.get(target) : undefined;
       if (next) seen.add(next);
     }
   }
   return false;
 }
+
+// ── use by configuration ───────────────────────────────────────────────────
+
+const MCP_MODULE = '@agent-fabric/core/mcp';
+const MCP_FACTORY = 'createMcpHandler';
+
+/** What the local names of one file are bound to, followed into the service's own files. */
+interface Bindings {
+  byFile: ReadonlyMap<string, Scan>;
+  known: ReadonlySet<string>;
+  allFiles: ReadonlySet<string>;
+}
+
+interface Bound {
+  /** The initializer or the function; `undefined` when the source does not show the value. */
+  value?: ts.Node;
+  scan: Scan;
+}
+
+function declaredIn(statements: ts.NodeArray<ts.Statement>, name: string): { value?: ts.Node } | undefined {
+  const t = getTs();
+  for (const statement of statements) {
+    if (t.isFunctionDeclaration(statement) && statement.name?.text === name) return { value: statement };
+    if (!t.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (t.isIdentifier(declaration.name) && declaration.name.text === name) return { value: declaration.initializer };
+    }
+  }
+  return undefined;
+}
+
+/** The declaration a name refers to: in an enclosing block, or imported from a file of the service. */
+function boundTo(name: ts.Identifier, scan: Scan, bindings: Bindings): Bound | undefined {
+  const t = getTs();
+  for (let current: ts.Node = name.parent; current; current = current.parent) {
+    if (t.isFunctionLike(current) && current.parameters.some((parameter) => parameter.name.getText() === name.text)) {
+      return { scan };
+    }
+    if (t.isBlock(current) || t.isSourceFile(current) || t.isModuleBlock(current)) {
+      const found = declaredIn(current.statements, name.text);
+      if (found) return { ...found, scan };
+    }
+  }
+  for (const statement of scan.source.ast.statements) {
+    if (!t.isImportDeclaration(statement)) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || !t.isNamedImports(named)) continue;
+    const element = named.elements.find((candidate) => candidate.name.text === name.text);
+    const module = literalText(statement.moduleSpecifier);
+    if (!element || !module) continue;
+    const file = importedFile(scan.source.file, module, bindings.known, bindings.allFiles);
+    const target = file ? bindings.byFile.get(file) : undefined;
+    const found = target && declaredIn(target.source.ast.statements, (element.propertyName ?? element.name).text);
+    return found ? { ...found, scan: target } : { scan };
+  }
+  return undefined;
+}
+
+function returnedBy(fn: ts.Node): ts.Expression[] {
+  const t = getTs();
+  if (t.isArrowFunction(fn) && !t.isBlock(fn.body)) return [fn.body];
+  const found: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (t.isFunctionLike(node)) return;
+    if (t.isReturnStatement(node) && node.expression) found.push(node.expression);
+    node.forEachChild(visit);
+  };
+  if (t.isFunctionLike(fn)) (fn as ts.FunctionLikeDeclaration).body?.forEachChild(visit);
+  return found;
+}
+
+/**
+ * True when `node` can hold a value under the property `path`. With an empty
+ * path, a value the source does not show counts: the property is set.
+ */
+function holds(node: ts.Node, path: readonly string[], scan: Scan, bindings: Bindings, seen = new Set<ts.Node>()): boolean {
+  const t = getTs();
+  if (seen.has(node)) return false;
+  const inside = new Set(seen).add(node);
+  const into = (next: ts.Node, rest = path, from = scan): boolean => holds(next, rest, from, bindings, inside);
+
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) return into(node.expression);
+  if (t.isConditionalExpression(node)) return into(node.whenTrue) || into(node.whenFalse);
+  if (t.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === t.SyntaxKind.AmpersandAmpersandToken) return into(node.right);
+    if (operator === t.SyntaxKind.BarBarToken || operator === t.SyntaxKind.QuestionQuestionToken) {
+      return into(node.left) || into(node.right);
+    }
+  }
+  if (t.isObjectLiteralExpression(node)) {
+    if (path.length === 0) return true;
+    // The last property of a name wins, so read from the end.
+    for (const property of [...node.properties].reverse()) {
+      if (t.isSpreadAssignment(property)) {
+        if (into(property.expression)) return true;
+      } else if (property.name && (t.isIdentifier(property.name) || t.isStringLiteral(property.name)) &&
+        property.name.text === path[0]) {
+        if (t.isPropertyAssignment(property)) return into(property.initializer, path.slice(1));
+        return t.isShorthandPropertyAssignment(property) && into(property.name, path.slice(1));
+      }
+    }
+    return false;
+  }
+  if (t.isIdentifier(node)) {
+    if (node.text === 'undefined') return false;
+    const bound = boundTo(node, scan, bindings);
+    return bound?.value ? into(bound.value, path, bound.scan) : path.length === 0;
+  }
+  if (t.isCallExpression(node) && t.isIdentifier(node.expression)) {
+    const bound = boundTo(node.expression, scan, bindings);
+    const returned = bound?.value ? returnedBy(bound.value) : [];
+    return returned.length > 0 ? returned.some((value) => into(value, path, bound!.scan)) : path.length === 0;
+  }
+  if (path.length === 0) {
+    return node.kind !== t.SyntaxKind.NullKeyword && node.kind !== t.SyntaxKind.FalseKeyword && !t.isVoidExpression(node);
+  }
+  return t.isPropertyAccessExpression(node) && into(node.expression, [node.name.text, ...path]);
+}
+
+/** The names under which a file can call core's `createMcpHandler`. */
+function mcpFactoryNames({ source }: Scan): Set<string> {
+  const t = getTs();
+  const found = new Set<string>();
+  walkNodes(source.ast, (node) => {
+    if (t.isImportDeclaration(node) && literalText(node.moduleSpecifier) === MCP_MODULE) {
+      const named = node.importClause?.namedBindings;
+      if (named && t.isNamespaceImport(named)) found.add(`${named.name.text}.${MCP_FACTORY}`);
+      else if (named) {
+        for (const element of named.elements) {
+          if ((element.propertyName ?? element.name).text === MCP_FACTORY) found.add(element.name.text);
+        }
+      }
+    } else if (t.isVariableDeclaration(node) && t.isObjectBindingPattern(node.name) && node.initializer) {
+      const loaded = t.isAwaitExpression(node.initializer) ? node.initializer.expression : node.initializer;
+      if (loadedModule(loaded) !== MCP_MODULE) return;
+      for (const element of node.name.elements) {
+        if ((element.propertyName ?? element.name).getText() === MCP_FACTORY) found.add(element.name.getText());
+      }
+    }
+  });
+  return found;
+}
+
+/** Lines where core's MCP handler is made with event webhooks, which core then delivers. */
+function mcpWebhookLines(scan: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const names = mcpFactoryNames(scan);
+  const lines: number[] = [];
+  if (names.size === 0) return lines;
+  walkNodes(scan.source.ast, (node) => {
+    if (!t.isCallExpression(node) || !names.has(callee(node) ?? '')) return;
+    const options = node.arguments[0];
+    if (options && holds(options, ['eventOptions', 'webhooks'], scan, bindings)) lines.push(lineOf(node));
+  });
+  return lines;
+}
+
+/** Entries that a configuration of core also uses, beside an import of one of their names. */
+const CONFIGURED_USE: Readonly<Record<string, (scan: Scan, bindings: Bindings) => number[]>> = {
+  'webhook-delivery': mcpWebhookLines,
+};
 
 // ── browser code ───────────────────────────────────────────────────────────
 
@@ -1618,13 +1785,22 @@ export function checkAlignment(
   const signOn = signOnRoutes(dir, scans, files, errors);
   const facts: NoPlaceFacts = { declaredName: declaredName(dir), authorizationServer: authorizationServer(dir, scans, files) };
 
+  const bindings: Bindings = {
+    byFile: new Map(scans.map((scan) => [scan.source.file, scan])),
+    known: new Set(scans.map((scan) => scan.source.file)),
+    allFiles: new Set(files),
+  };
+
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
       .filter(({ source }) =>
         (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
         (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
-      .flatMap(({ source, imports }) =>
-        imports.filter((item) => takes(entry, item)).slice(0, 1).map((item) => `${source.file}:${item.line}`));
+      .flatMap((scan) => {
+        const line = scan.imports.find((item) => takes(entry, item))?.line ??
+          CONFIGURED_USE[entry.id]?.(scan, bindings)[0];
+        return line === undefined ? [] : [`${scan.source.file}:${line}`];
+      });
 
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];
