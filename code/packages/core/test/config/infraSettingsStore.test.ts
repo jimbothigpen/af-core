@@ -146,6 +146,30 @@ describe('createInfraSettingsRoutes over a store', () => {
   const memory = (): InfraConfig => ({ redis: { backend: 'memory', url: '', sentinelHosts: '', password: '' } });
   const withParts = (): InfraConfig => ({ redis: { backend: 'memory', url: '', host: '', password: '' } });
 
+  const portOnly = (): InfraConfig => ({
+    redis: { backend: 'memory', url: '', host: '', port: 0, sentinelHosts: '', password: '' },
+    s3: { enabled: false, endpoint: '', bucket: '', accessKey: '', secretKey: '' },
+  });
+
+  it('accepts standalone with only a port, and saves S3 from the same form', async () => {
+    const context = setup({}, portOnly, portOnly);
+    const redis = { backend: 'standalone', port: 6380 };
+    expect((await context.patch({ redis, s3: { bucket: 'files' } })).status).toBe(200);
+    expect(context.save).toHaveBeenCalledWith(expect.objectContaining({
+      redis: expect.objectContaining(redis),
+      s3: expect.objectContaining({ bucket: 'files' }),
+    }));
+    expect((await context.test('redis', redis)).body).toMatchObject({ ok: true });
+  });
+
+  it.each([0, -1, 65536])('refuses standalone with only port %i', async (port) => {
+    const context = setup({}, portOnly, portOnly);
+    const answer = await context.patch({ redis: { backend: 'standalone', port } });
+    expect(answer.status).toBe(400);
+    expect(answer.body.message).toContain('redis.url');
+    expect(context.save).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['sentinel without hosts', memory, { backend: 'sentinel' }, 'sentinelHosts'],
     ['sentinel with an empty host list', memory, { backend: 'sentinel', sentinelHosts: ' , ' }, 'sentinelHosts'],
@@ -280,6 +304,20 @@ describe('default checks and tests', () => {
   it('accepts the memory backend of Redis', async () => {
     const context = defaults({ redis: { backend: 'memory', url: '' } });
     expect((await context.test('redis')).body.ok).toBe(true);
+  });
+
+  it('connects to localhost at the port of a port-only standalone config', async () => {
+    const server = createServer().on('connection', (socket) => socket.on('data', () => socket.write('+PONG\r\n')));
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const { port } = server.address() as AddressInfo;
+    const saved = (): InfraConfig => ({ redis: { backend: 'standalone', url: '', host: '', port, sentinelHosts: '' } });
+    const { test } = setup({ testers: {} }, saved, saved);
+    try {
+      expect((await test('redis', {})).body).toMatchObject({ ok: true });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it('fails a connection nobody answers, without its address or password', async () => {

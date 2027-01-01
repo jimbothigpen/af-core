@@ -20,6 +20,11 @@ describe('cache Redis configuration', () => {
     expect(parseSentinelHosts('[::1]')).toEqual([{ host: '::1', port: 26379 }]);
   });
 
+  it.each(['REDIS_PASSWORD', 'REDIS_SENTINEL_PASSWORD'])('reads an empty %s as unset', (name) => {
+    const env = { REDIS_URL: 'redis://redis.example.test' };
+    expect(resolveRedisConfig({ ...env, [name]: '' })).toStrictEqual(resolveRedisConfig(env));
+  });
+
   it('resolves standalone, sentinel, and memory configurations', () => {
     expect(resolveRedisConfig({ REDIS_URL: 'redis://redis.example.test' }).backend).toBe('standalone');
     expect(resolveRedisConfig({ REDIS_SENTINELS: 'a:26379' }).backend).toBe('sentinel');
