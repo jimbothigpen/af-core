@@ -74,6 +74,30 @@ describe('createServiceAgents', () => {
           res.end(JSON.stringify({ error: { message: 'PROVIDER-SECRET at 192.0.2.7' } }));
           return;
         }
+        if (body.model === 'guard-model') {
+          const original = String(body.messages.at(-1)!.content);
+          const redactedText = original.replace(/[\w.-]+@example\.com/g, '[EMAIL_1]');
+          res.setHeader('content-type', 'application/json');
+          res.end(
+            JSON.stringify({
+              id: 'g',
+              object: 'chat.completion',
+              created: 0,
+              model: body.model,
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: 'stop',
+                  message: {
+                    role: 'assistant',
+                    content: JSON.stringify({ hadPii: redactedText !== original, redactedText, entityTypes: ['EMAIL'] }),
+                  },
+                },
+              ],
+            }),
+          );
+          return;
+        }
         const step = body.messages.filter((message) => message.role === 'tool').length;
         const call = calls[step];
         res.setHeader('content-type', 'application/json');
@@ -271,6 +295,28 @@ describe('createServiceAgents', () => {
     await ask('new');
     const rows = db.sqlite.prepare('SELECT input FROM af_agent_decisions ORDER BY created_at').all();
     expect(rows).toEqual([{ input: 'old' }, { input: 'new' }]);
+  });
+
+  it('shows the model placeholders and holds a pending action with the real values', async () => {
+    const jane = 'jane.doe@example.com';
+    env.AF_WIKI_ROLE_PII_GUARD = 'guard-model';
+    const { assistant } = createServiceAgents(options());
+    calls = [{ name: 'delete_page', args: { id: '[EMAIL_1]' } }];
+    const data = await events(
+      await assistant(send('/api/assistant/chat', 'user', { input: `Delete the page of ${jane}` })),
+    );
+    const sent = requests.filter((request) => request.model !== 'guard-model');
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent)).not.toContain(jane);
+    expect(JSON.stringify(sent)).toContain('[EMAIL_1]');
+    expect(JSON.stringify(data)).not.toContain('[EMAIL_1]');
+    const pending = data.find((event) => event.type === 'pending_action')!;
+    // The held action is the action itself: nothing of the mapping is stored with it.
+    const rows = await db.prepare('SELECT * FROM af_agent_decisions').all();
+    expect(JSON.stringify(rows)).not.toContain('[EMAIL_1]');
+    const confirmed = await assistant(send(`/api/assistant/actions/${String(pending.id)}/confirm`, 'user'));
+    expect(confirmed.status).toBe(200);
+    expect(deleted).toEqual([jane]);
   });
 
   it('uses the model saved for the role over the environment', async () => {

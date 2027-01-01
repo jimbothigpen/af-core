@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { STANDARD_MODEL_ROLES } from '@agent-fabric/core/ai';
 import { defineModelRoles } from '@agent-fabric/core/ai';
@@ -505,5 +506,29 @@ describe('scrubPii', () => {
     expect(orderedModels).toEqual(['pii-ready']);
     expect(breaker.isOpen(circuitKey('pii_guard', { modelKey: 'pii-cooled' }))).toBe(true);
     expect(breaker.isOpen(circuitKey('pii_guard', { modelKey: 'pii-ready' }))).toBe(true);
+  });
+});
+
+describe('scrubPii restore mapping', () => {
+  const guard = (redactedText: string) =>
+    createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: false },
+      fetchImpl: (async () =>
+        Response.json({
+          choices: [{ message: { content: JSON.stringify({ hadPii: true, redactedText, entityTypes: ['EMAIL'] }) } }],
+        })) as unknown as typeof fetch,
+    });
+
+  it('maps each placeholder to its value, and does not serialise it with the result', async () => {
+    const result = await scrubPii('Mail jane.doe@example.com today', guard('Mail [EMAIL_1] today'));
+    expect(result.mapping).toEqual({ '[EMAIL_1]': 'jane.doe@example.com' });
+    expect(JSON.stringify(result)).not.toContain('jane.doe');
+    expect(inspect(result)).not.toContain('jane.doe');
+    expect(result).toEqual({ text: 'Mail [EMAIL_1] today', redacted: true, entityTypes: ['EMAIL'], degraded: false });
+  });
+
+  it('does not map a placeholder that the text already held', async () => {
+    const result = await scrubPii('[EMAIL_1] is jane.doe@example.com', guard('[EMAIL_1] is [EMAIL_1]'));
+    expect(result.mapping).toEqual({});
   });
 });
