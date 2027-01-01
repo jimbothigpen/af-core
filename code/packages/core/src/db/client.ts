@@ -2,8 +2,9 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ConnectionOptions } from 'node:tls';
 import { getEnvInt, getEnvOrFile } from '../config/env.js';
-import { assertLocalStateAllowed } from '../config/localState.js';
-import { assertHaTopology } from './topology.js';
+import { resolveRedisConfig } from '../cache/config.js';
+import { noteLocalState } from '../config/localState.js';
+import { assertHaTopology, resolveHaTopology } from './topology.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
@@ -110,7 +111,7 @@ export interface CreateDbClientOptions<
   /** Disable read-replica wiring even when `DATABASE_READ_URL` is set. */
   useReadReplica?: boolean;
   /**
-   * Refuse to open SQLite when `HA_MODE`/`REPLICAS>1` requires a shared store.
+   * Require PostgreSQL and Redis when `HA_MODE`/`REPLICAS>1` declare several replicas.
    * Defaults to `true`; set `false` only for tests or migration tooling.
    */
   assertHa?: boolean;
@@ -210,15 +211,22 @@ export function resolveSqlitePath(env: NodeJS.ProcessEnv = process.env, options:
   return resolve(/* turbopackIgnore: true */ join(dataDir, 'data', 'db.sqlite'));
 }
 
-const NO_SQLITE = 'The database would be SQLite because DATABASE_URL is not set. Set DATABASE_URL to a PostgreSQL database.';
+/** HA needs both PostgreSQL and Redis. The cache settings are read only then. */
+function assertHaBackends(backend: DbBackend, env: NodeJS.ProcessEnv): void {
+  const cache = resolveHaTopology(env).required ? resolveRedisConfig(env).backend : undefined;
+  assertHaTopology({ backend, cache, env });
+}
 
 /**
- * Start check for a service with a database: throws in production when the
- * settings select SQLite, so the service does not start on local disk.
- * `createDbClient` refuses it too.
+ * Start check for a service with a database. In production it throws when HA is
+ * required without PostgreSQL and Redis, and warns when the settings select
+ * SQLite, which is on local disk. `createDbClient` does both too.
  */
 export function assertProductionDatabase(env: NodeJS.ProcessEnv = process.env): void {
-  if (env.NODE_ENV === 'production' && resolveBackend(env) === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
+  if (env.NODE_ENV !== 'production') return;
+  const backend = resolveBackend(env);
+  assertHaBackends(backend, env);
+  if (backend === 'sqlite') noteLocalState(env, 'database');
 }
 
 function parsePort(raw: string | number | undefined, source: string): number | undefined {
@@ -512,9 +520,9 @@ export async function createDbClient<
   const env = options.env ?? process.env;
   const backend = resolveBackend(env, options);
   if (options.assertHa !== false) {
-    assertHaTopology({ backend, env });
+    assertHaBackends(backend, env);
   }
-  if (backend === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
+  if (backend === 'sqlite') noteLocalState(env, 'database');
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
 }
 

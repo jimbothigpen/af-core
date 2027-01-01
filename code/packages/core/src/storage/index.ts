@@ -12,7 +12,8 @@ import {
   type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { assertLocalStateAllowed } from '../config/localState.js';
+import { noteLocalState } from '../config/localState.js';
+import { HaTopologyError, resolveHaTopology } from '../db/topology.js';
 
 export interface BlobStorageHealth {
   backend: 'local' | 's3';
@@ -135,9 +136,15 @@ export class LocalStorageProvider implements BlobStorageProvider {
     );
   }
 
-  /** Refused in production at first use, so a service that stores no blobs still starts. */
+  /**
+   * Replicas do not share a local disk, so production HA refuses it at first use.
+   * A single replica in production is warned.
+   */
   private assertUsable(): void {
-    assertLocalStateAllowed(this.env, `Blobs would go to local storage. Set ${this.missing.join(', ')}.`);
+    if (this.env.NODE_ENV === 'production' && resolveHaTopology(this.env).required) {
+      throw new HaTopologyError(`HA cannot keep blobs on local disk. Set ${this.missing.join(', ')}.`);
+    }
+    noteLocalState(this.env, 'blobs');
   }
 
   /**

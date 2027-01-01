@@ -20,7 +20,7 @@ cp .env.example .env
 npm run dev
 ```
 
-For production (`NODE_ENV=production`), PostgreSQL through `DATABASE_URL` is required: the service needs no persistent disk and does not start on SQLite. `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
+For production (`NODE_ENV=production`), `AUTH_SESSION_SECRET` (or `AUTH_SESSION_SECRET_FILE`) is required. One replica runs without PostgreSQL and Redis, on SQLite and in memory; HA (`HA_MODE`, or `REPLICAS` above 1) needs both. SQLite is in `/app/data` of the image and is lost with the container unless you mount a volume there (`-v af-template-data:/app/data`). Because `next.config.mjs` sets `output: 'standalone'`, the image runs the standalone server through `entrypoint.sh`, which also reads `*_FILE` secrets.
 
 ## Run With Compose
 

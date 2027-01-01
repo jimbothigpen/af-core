@@ -28,8 +28,11 @@ FROM base AS runtime
 ARG BUILD_VERSION=
 ARG GIT_COMMIT=
 ARG SOURCE_URL=
+# SQLite (without DATABASE_URL) and local blobs (without S3) are kept in /app/data.
+# Mount a volume there to keep them: -v app-data:/app/data
 ENV BUILD_VERSION=$BUILD_VERSION \
-    GIT_COMMIT=$GIT_COMMIT
+    GIT_COMMIT=$GIT_COMMIT \
+    DATA_DIR=/app
 LABEL org.opencontainers.image.version="$BUILD_VERSION" \
       org.opencontainers.image.revision="$GIT_COMMIT" \
       org.opencontainers.image.source="$SOURCE_URL"
@@ -37,7 +40,7 @@ COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
 COPY --chown=node:node entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh && mkdir -p /app/data && chown node:node /app/data
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \

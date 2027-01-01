@@ -36,7 +36,7 @@ npm install @agent-fabric/core
 
 Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an optional peer dependency required only when using `@agent-fabric/core/ui`; tested with React 18.3.1 and 19.3.1.
 
-`@agent-fabric/core` depends on `better-sqlite3` for its SQLite backend for development and tests (`@agent-fabric/core/db`). With `NODE_ENV=production`, SQLite and local blob storage are refused: see the [upgrade checklist](../../../docs/adoption/upgrade-no-persistent-disk.md). Minimal/slim Debian or Alpine Docker builds installing from npm or source must include `python3`, `make`, and `g++` (for `node-gyp`) in the build/deps image stage.
+`@agent-fabric/core` depends on `better-sqlite3` for its SQLite backend (`@agent-fabric/core/db`). With `NODE_ENV=production`, SQLite and local blob storage work for one replica and are warned about: without a mounted volume their data is lost with the container.
 
 ## Adoption and Upgrade Guides
 
@@ -44,7 +44,7 @@ The published package carries the adoption and upgrade guides of its own version
 
 ## Subpath Exports
 
-- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL; SQLite for development and tests), `assertProductionDatabase` (start check that refuses SQLite in production), `createDbSingleton`, `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
+- `@agent-fabric/core/db` — `createDbClient` (PostgreSQL, or SQLite when none is configured), `assertProductionDatabase` (start check for production: HA needs PostgreSQL and Redis; warns about SQLite), `createDbSingleton`, `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.
 - `@agent-fabric/core/config` — `getEnvOrFile` (`*_FILE` Docker/Swarm secret support), AES-256-GCM `enc:v1:` secret helpers (`requireEncryptionKey`, `encryptSecret`, `decryptSecret`), `ConfigManager`, and `createDbConfigStore`.
 - `@agent-fabric/core/config/env` — the env readers (`getEnvOrFile`, `requireEnvOrFile`, `getEnvBool`, `getEnvInt` and the strict variants) with Node built-ins as their only imports, so a standalone helper can bundle them without the database stack. `@agent-fabric/core/config` exports the same functions.
 - `@agent-fabric/core/config/schema` — browser-safe settings schema helpers (`defineSettings`, `UnknownSettingError`, and schema types).

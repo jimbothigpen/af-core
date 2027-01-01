@@ -82,7 +82,7 @@ describe('walk with its own start program', () => {
     const dir = service(OWN_SERVER);
     const result = await runWalkApi({ dir });
     expect(result.steps.length).toBeGreaterThan(0);
-    expect(starts(dir)).toEqual([expect.objectContaining({ HOSTNAME: '127.0.0.1', PORT: expect.any(String), local: 'true' })]);
+    expect(starts(dir)).toEqual([expect.objectContaining({ HOSTNAME: '127.0.0.1', PORT: expect.any(String), NODE_ENV: 'production' })]);
   }, 60_000);
 
   it.each(Object.entries(forms))('%s: a service that does not get ready shows its last 10 lines', async (_, walk) => {

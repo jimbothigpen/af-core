@@ -4,7 +4,7 @@
  * Runs advisory-locked migrations once per Node.js process at boot. The
  * Node-only module is loaded through a dynamic import after the runtime guard
  * so Next.js never bundles it for the Edge runtime. A mistyped setting stops the
- * start, and so does SQLite in production. Migration failures are logged and
+ * start, and so does HA in production without PostgreSQL and Redis. Migration failures are logged and
  * surfaced through `/api/ready`; the process is not killed so the orchestrator
  * sees a not-ready state instead of a restart loop.
  */

@@ -9,7 +9,6 @@ The tables every `af-*` service shares. `code/packages/core/test/docs/contract.t
 | Name | Type | Default | Secret | What it does |
 | --- | --- | --- | --- | --- |
 | `NODE_ENV` | string |  | no | Node environment; production turns on the strict checks |
-| `AF_TEST_ALLOW_LOCAL_STATE` | bool | `false` | no | Tests only: allows SQLite and local blob storage with NODE_ENV=production; warned at start and reported by /api/ready. Never set it in a deployment |
 | `PUBLIC_URL` | string |  | no | Public base URL of the service |
 | `DATA_DIR` | string |  | no | Development and tests only: directory below which SQLite and local files are stored (default: working directory) |
 | `AF_BOOTSTRAP_PATH` | string |  | no | Path of a bootstrap.json from an earlier release, read once to import it into the database and never written; overrides XDG_CONFIG_HOME and HOME |

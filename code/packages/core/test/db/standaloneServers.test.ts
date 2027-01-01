@@ -72,7 +72,7 @@ describe.skipIf(!redisUrl)('a single Redis server', () => {
 
       const invalidation = createConfigInvalidation(publisher, subscriber);
       const messages: string[] = [];
-      const stop = await invalidation.subscribe(`${prefix}config`, (message) => void messages.push(message));
+      const stop = (await invalidation.subscribe(`${prefix}config`, (message) => void messages.push(message))) as () => void;
       await expect.poll(async () => {
         await invalidation.publish(`${prefix}config`, 'reload');
         return messages;

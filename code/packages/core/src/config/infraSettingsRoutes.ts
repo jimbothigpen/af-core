@@ -24,6 +24,7 @@ import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
 import { getEnvBool } from './env.js';
 import { createStoreHandlers, type InfraStoreOptions } from './infraSettingsStore.js';
+import { localStateWarnings } from './localState.js';
 import { redactDocumentLeaves } from './manager.js';
 
 const DEFAULT_BASE_PATH = '/api/infra-settings';
@@ -151,7 +152,11 @@ async function readConfig(options: Resolved): Promise<Response> {
   const production = isProduction(options);
   const [config, health] = await Promise.all([options.getConfig(), options.healthCheck(!production)]);
   const status = production ? { ...health, database: undefined } : health;
-  return json({ ...present(options, config), status: redact(status), locked: isLocked(options) }, 200, NO_STORE_HEADERS);
+  return json(
+    { ...present(options, config), status: redact(status), locked: isLocked(options), warnings: localStateWarnings() },
+    200,
+    NO_STORE_HEADERS,
+  );
 }
 
 async function save(request: Request, options: Resolved, actor: Actor): Promise<Response> {
@@ -186,7 +191,7 @@ async function save(request: Request, options: Resolved, actor: Actor): Promise<
     report(options, error, 'update');
   }
   const config = saved ?? (await options.getConfig());
-  return json({ ...present(options, config), restartRequired: true }, 200, NO_STORE_HEADERS);
+  return json({ ...present(options, config), restartRequired: true, warnings: localStateWarnings() }, 200, NO_STORE_HEADERS);
 }
 
 async function test(request: Request, options: Resolved): Promise<Response> {

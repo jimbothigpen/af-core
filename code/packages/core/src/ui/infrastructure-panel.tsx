@@ -229,6 +229,16 @@ export function InfrastructurePanel({ api, className }: InfrastructurePanelProps
         </div>
       ) : null}
 
+      {snapshot?.warnings?.map((warning) => (
+        <p
+          key={warning}
+          role="alert"
+          className="rounded-af border border-af-status-warning px-3 py-2 text-sm text-af-dark-300 dark:text-af-light-300"
+        >
+          {warning}
+        </p>
+      ))}
+
       <RequestState loading={loading} error={loadError} onRetry={() => void load()}>
         <form onSubmit={(event) => void save(event)} className="space-y-4">
           {GROUPS.filter((group) => !snapshot?.hidden?.includes(group.key)).map((group) => {

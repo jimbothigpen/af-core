@@ -14,6 +14,8 @@ export interface InfraSettingsSnapshot {
   hidden?: string[];
   /** Sections that are shown and tested but not saved. */
   readOnly?: string[];
+  /** What the server keeps on local disk in production, and how to change that. */
+  warnings?: string[];
 }
 
 export interface InfraSettingsApi {

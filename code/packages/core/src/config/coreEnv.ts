@@ -1,4 +1,3 @@
-import { warnLocalStateTestSwitch } from './localState.js';
 import { getEnvBool, getEnvInt } from './env.js';
 
 export function getOpenAiTimeoutMs(env: NodeJS.ProcessEnv = process.env, fallback = 60_000): number {
@@ -11,7 +10,6 @@ export function getOpenAiTimeoutMs(env: NodeJS.ProcessEnv = process.env, fallbac
 
 /** Every boolean environment variable read by `@agent-fabric/core`. */
 export const CORE_BOOL_ENV_VARS = [
-  'AF_TEST_ALLOW_LOCAL_STATE',
   'AUTH_OPEN_DEV_ALLOW_REMOTE',
   'HA_MODE',
   'INFRA_CONFIG_LOCKED',
@@ -70,5 +68,4 @@ export function assertCoreEnv(env: NodeJS.ProcessEnv = process.env): void {
   if (errors.length > 0) {
     throw new Error(`Invalid core environment settings: ${errors.join('; ')}`);
   }
-  warnLocalStateTestSwitch(env);
 }
