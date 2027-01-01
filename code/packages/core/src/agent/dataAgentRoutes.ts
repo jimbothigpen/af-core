@@ -403,27 +403,45 @@ export async function handleDataAgentChat(
 
     const ttlMs = options.actionTtlMs ?? DEFAULT_DATA_AGENT_ACTION_TTL_MS;
     const rights = toolRightMap(options.tools);
+    const needsConfirmation = (name: string): boolean =>
+      options.tools.some((tool) => tool.name.trim() === name &&
+        (tool.destructive === true || tool.right?.trim().endsWith(':delete')));
+    const unreadableArguments = () => {
+      const message = 'The action could not be prepared: its arguments were cut off or unreadable. Nothing was changed.';
+      report(options, new Error(message), 'chat');
+      return { event: 'error', data: JSON.stringify({ type: 'error', error: message, finishReason: 'error' }) };
+    };
     const sseFrames = (async function* () {
       const pendingSpecs: PendingSpec[] = [];
       let hadError = false;
 
       for await (const event of agentStream) {
-        if (event.type === 'tool_result' && event.ok && event.output) {
+        // The runner passes arguments it cannot parse through as the raw string.
+        if (event.type === 'tool_call' && typeof event.arguments === 'string' && needsConfirmation(event.name)) {
+          yield unreadableArguments();
+          return;
+        }
+        if (event.type === 'tool_result' && event.ok) {
+          let parsed: unknown;
           try {
-            const parsed = JSON.parse(event.output) as unknown;
+            parsed = JSON.parse(event.output ?? '');
+          } catch {
+            // Ignore tool output that is not JSON.
+          }
+          if (needsConfirmation(event.name)) {
             if (
               isPlainObject(parsed) &&
               parsed.status === 'pending_confirmation' &&
               typeof parsed.actionId === 'string' &&
               UUID_RE.test(parsed.actionId) &&
-              parsed.tool === event.name &&
-              options.tools.some((tool) => tool.name.trim() === event.name &&
-                (tool.destructive === true || tool.right?.trim().endsWith(':delete')))
+              parsed.tool === event.name
             ) {
               pendingSpecs.push({ id: parsed.actionId, tool: parsed.tool, args: parsed.args });
+            } else {
+              // Such a tool only ever returns its pending action, so this one was cut to the result limit.
+              yield unreadableArguments();
+              return;
             }
-          } catch {
-            // Ignore tool output that is not JSON.
           }
         }
         if (event.type === 'error') hadError = true;
