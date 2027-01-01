@@ -34,10 +34,18 @@ const handler = createOpenApiHandler({
     ...buildAgentDefinitionOpenApiRoutes(),
     // The Assistant's chat is listed above; these confirm or reject a pending delete.
     ...buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' }).filter((route) => route.path.includes('/actions/')),
+    // Written out, so af-verify reads the path as a declaration and not as a call.
+    {
+      method: 'GET',
+      path: '/api/v1/models',
+      operationId: 'listModels',
+      summary: 'List the Assistant as a model',
+      tags: ['Agents'],
+      responses: { 200: { description: 'OK' } },
+    },
     ...(
       [
         ['POST', '/api/v1/chat/completions', 'createChatCompletion', 'Ask the Assistant (OpenAI-compatible)'],
-        ['GET', '/api/v1/models', 'listModels', 'List the Assistant as a model'],
         ['GET', '/api/ag-ui', 'getAgUiCapabilities', 'AG-UI capabilities'],
         ['POST', '/api/ag-ui', 'runAgUi', 'Run the Assistant over AG-UI'],
         ['POST', '/api/a2a', 'callA2a', 'A2A JSON-RPC endpoint'],

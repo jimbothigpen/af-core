@@ -1389,6 +1389,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service runs an autonomous tool-calling LLM agent loop.',
     replaces: ['custom tool-calling while loops', '@langchain/langgraph'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'agent-sse',
@@ -1407,6 +1408,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service streams agent events over Server-Sent Events.',
     replaces: ['eventsource-parser', 'custom ReadableStream SSE encoders'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'agent-run-files',
@@ -1525,6 +1527,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
     replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
 
   // ── protocol ──────────────────────────────────────────────────────────────
@@ -1538,6 +1541,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
     replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
 
   // ── ui / next / tailwind / icons ──────────────────────────────────────────
