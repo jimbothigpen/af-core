@@ -2,10 +2,10 @@
 
 import type { ChatModel, ChatRequest, ChatCompletionResult as ModelResult } from '../ai/client.js';
 import type { ChatCompletionResult } from '../protocol/chat.js';
-import type { AssistantRoutesOptions } from './assistantRoutes.js';
+import type { AgentRoutesModelRoles } from './piiRun.js';
 
 type Usage = NonNullable<ChatCompletionResult['usage']>;
-type ModelRoles = AssistantRoutesOptions['modelRoles'];
+type ModelRoles = AgentRoutesModelRoles;
 
 const callLength = (calls: ModelResult['toolCalls']): number =>
   calls.reduce((sum, call) => sum + call.name.length + call.arguments.length, 0);
@@ -38,8 +38,8 @@ export function createUsageMeter(): { wrap: (roles: ModelRoles) => ModelRoles; t
   };
   return {
     wrap: (roles) => ({
-      ...(roles.getSlot ? { getSlot: (role: string) => roles.getSlot!(role) } : {}),
-      ...(roles.resolveReranker ? { resolveReranker: () => roles.resolveReranker!() } : {}),
+      getSlot: (role: string) => roles.getSlot(role),
+      resolveReranker: () => roles.resolveReranker(),
       resolveRole: (role) => {
         const model = roles.resolveRole(role);
         // The guard's tokens are not those of the answering model; rerankers are never chat models.

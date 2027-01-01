@@ -120,6 +120,8 @@ describe('createSettingsAgent', () => {
       env: configured ? { AF_TESTSVC_ROLE_AGENT: 'fake::fake-model' } : {},
     });
     return {
+      getSlot: () => ({ enabled: false, targets: [], failOpen: false }),
+      resolveReranker: () => undefined,
       resolveRole: (role: string) =>
         roles.resolveRole(role as 'agent', {
           createModel: () =>

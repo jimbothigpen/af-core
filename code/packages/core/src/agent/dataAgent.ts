@@ -8,7 +8,7 @@
  * pending action that the same actor confirms explicitly.
  */
 
-import { piiGuardFromRoles, type AgentModelRoles } from './piiRun.js';
+import { assertModelRoles, piiGuardFromRoles, type AgentModelRoles } from './piiRun.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { rightVerbs, serviceRightCovers, type RightVerb } from '../contract/rights.js';
@@ -293,6 +293,7 @@ export function dataAgentDefinition(options: DataAgentDefinitionOptions): BuiltI
 
 /** Builds the Data agent on `createAgentRunner` with the service's own tools. */
 export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
+  assertModelRoles('createDataAgent', options.modelRoles);
   const service = options.service?.trim() ?? '';
   if (service === '') {
     throw new DataAgentToolError('Data agent needs a non-empty service');

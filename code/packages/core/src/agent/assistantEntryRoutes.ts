@@ -19,6 +19,7 @@ import { isPublicError } from '../ops/publicErrorMark.js';
 import { MCP_TOOLS_INSTRUCTIONS, openAssistantMcpTools, whenBodyEnds } from './assistantMcp.js';
 import { createAssistantHandlers, type AssistantRoutesOptions } from './assistantRoutes.js';
 import { createDataAgentHandlers, handleDataAgentChat, type DataAgentRoutesOptions } from './dataAgentRoutes.js';
+import { assertModelRoles } from './piiRun.js';
 import { actorCoversRight, DATA_AGENT_DEFINITION } from './dataAgent.js';
 import type { ChatMessage } from './types.js';
 
@@ -148,6 +149,7 @@ export function createAssistantEntryChat(
   options: AssistantEntryRoutesOptions,
 ): (request: Request, history?: readonly ChatMessage[]) => Promise<Response> {
   const settings = createAssistantHandlers(options.settings);
+  assertModelRoles('createAssistantEntryRoutes', options.data.modelRoles, ['getSlot', 'resolveReranker']);
   const maxBytes = Math.max(
     options.settings.maxBodyBytes ?? DEFAULT_MAX_JSON_BYTES,
     options.data.maxBodyBytes ?? DEFAULT_MAX_JSON_BYTES,
@@ -187,9 +189,9 @@ export function createAssistantEntryRoutes(
   options: AssistantEntryRoutesOptions,
 ): (request: Request) => Promise<Response> {
   const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
+  const chat = createAssistantEntryChat(options);
   const settings = createAssistantHandlers(options.settings);
   const data = createDataAgentHandlers(options.data);
-  const chat = createAssistantEntryChat(options);
   const decisions = {
     proposals: { apply: settings.applyProposal, reject: settings.rejectProposal },
     actions: { confirm: data.confirmAction, reject: data.rejectAction },

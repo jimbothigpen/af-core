@@ -12,7 +12,7 @@
  * with an audit row. Decisions are recorded in `af_agent_decisions`.
  */
 
-import type { AgentModelRoles } from './piiRun.js';
+import { assertModelRoles, type AgentModelRoles } from './piiRun.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
@@ -587,6 +587,7 @@ async function handleReject(request: Request, id: string, options: AssistantRout
 }
 
 export function createAssistantHandlers(options: AssistantRoutesOptions): AssistantHandlers {
+  assertModelRoles('createAssistantHandlers', options.modelRoles);
   return {
     chat: (request) => handleChat(request, options),
     applyProposal: (request, id) => handleApply(request, id, options),

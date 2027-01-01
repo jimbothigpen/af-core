@@ -174,6 +174,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         env: opts.configured === false ? {} : { AF_SVC_ROLE_AGENT: 'fake::fake-model' },
       });
       const modelRoles = {
+        getSlot: () => ({ enabled: false, targets: [], failOpen: false }),
+        resolveReranker: () => undefined,
         resolveRole: (role: string) =>
           roles.resolveRole(role as 'agent', {
             createModel: () => new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'fake-key' }), 'fake-model'),

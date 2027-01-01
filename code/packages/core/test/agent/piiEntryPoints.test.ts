@@ -50,7 +50,7 @@ describe('PII guard of the agent entry points', () => {
       if (guardDown) throw new Error('guard down');
       const redactedText = text.replaceAll(EMAIL, '[EMAIL_1]').replaceAll(ADDRESS, '[IP_1]');
       const content = JSON.stringify({ redactedText, hadPii: redactedText !== text, entityTypes: [] });
-      return { content, toolCalls: [], finishReason: 'stop' };
+      return { content, toolCalls: [], finishReason: 'stop', model: 'guard-model' };
     },
   };
 
@@ -58,7 +58,7 @@ describe('PII guard of the agent entry points', () => {
     model: 'agent-model',
     async complete(request) {
       asked.push(request);
-      return { content: 'ok', toolCalls: [], finishReason: 'stop' };
+      return { content: 'ok', toolCalls: [], finishReason: 'stop', model: 'agent-model' };
     },
   };
 
@@ -142,7 +142,7 @@ describe('PII guard of the agent entry points', () => {
       const text = String(request.messages[1]!.content);
       if (text !== `My login is ${short}`) return known(request);
       const content = JSON.stringify({ redactedText: 'My login is [USERNAME_1]', hadPii: true });
-      return { content, toolCalls: [], finishReason: 'stop' };
+      return { content, toolCalls: [], finishReason: 'stop', model: 'guard-model' };
     };
     try {
       const response = await handleDataAgentChat(ask('/chat', `Which page did ${short} write?`), dataOptions(roles()), [

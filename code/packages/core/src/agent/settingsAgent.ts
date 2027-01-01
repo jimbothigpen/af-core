@@ -7,7 +7,7 @@
  * untrusted data.
  */
 
-import { piiGuardFromRoles, type AgentModelRoles } from './piiRun.js';
+import { assertModelRoles, piiGuardFromRoles, type AgentModelRoles } from './piiRun.js';
 import { z } from 'zod';
 import { getEnvOrFile } from '../config/env.js';
 import { REDACTED, redactDocumentLeaves, type ConfigManager } from '../config/manager.js';
@@ -248,6 +248,7 @@ function validateProposedValue(type: SettingType, after: string, options?: reado
  * tools and `propose_config_diff`. No tool writes to configuration.
  */
 export function createSettingsAgent(options: SettingsAgentOptions): ResumableAgentRunner {
+  assertModelRoles('createSettingsAgent', options.modelRoles);
   const { schema, manager, modelRoles } = options;
   const env = options.env ?? process.env;
   const modelRole = options.modelRole ?? SETTINGS_AGENT_DEFINITION.modelRole;

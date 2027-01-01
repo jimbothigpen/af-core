@@ -126,7 +126,7 @@ describe('Assistant with saved MCP servers', () => {
       db: db.client,
       schema,
       manager: new ConfigManager({ store: createDbConfigStore(db.client), schema, env: ENV }),
-      modelRoles: { resolveRole: () => model },
+      modelRoles: { resolveRole: () => model, getSlot: () => ({ enabled: false, targets: [], failOpen: false }), resolveReranker: () => undefined },
       authorize,
       audit: () => undefined,
       csrf: false,
@@ -266,7 +266,7 @@ describe('Assistant with saved MCP servers', () => {
 
   it('calls no server without a model or for a caller without the right', async () => {
     await registry.insert(server());
-    const route = createAssistantRoutes(options({ modelRoles: { resolveRole: () => undefined } }));
+    const route = createAssistantRoutes(options({ modelRoles: { resolveRole: () => undefined, getSlot: () => ({ enabled: false, targets: [], failOpen: false }), resolveReranker: () => undefined } }));
     expect((await route(request('alice'))).status).toBe(409);
     expect((await createAssistantRoutes(options())(request('nobody'))).status).toBe(403);
     expect(hits).toBe(0);
@@ -292,7 +292,7 @@ describe('Assistant with saved MCP servers', () => {
           service: 'svc',
           tools,
           ...(beforeModelCall ? { beforeModelCall } : {}),
-          modelRoles: { resolveRole: () => model },
+          modelRoles: { resolveRole: () => model, getSlot: () => ({ enabled: false, targets: [], failOpen: false }), resolveReranker: () => undefined },
           authorize,
           audit: () => undefined,
           csrf: false,

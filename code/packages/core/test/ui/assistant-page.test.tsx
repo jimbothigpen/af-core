@@ -162,6 +162,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         manager,
         env: {},
         modelRoles: {
+          getSlot: () => ({ enabled: false, targets: [], failOpen: false }), resolveReranker: () => undefined,
           resolveRole: (key: string) =>
             roles.resolveRole(key as 'agent', { createModel: () => fakeChatModel(model.url) }),
         },
@@ -276,7 +277,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       closeModel = model.close;
       const shared = {
         db,
-        modelRoles: { resolveRole: () => fakeChatModel(model.url) },
+        modelRoles: { resolveRole: () => fakeChatModel(model.url), getSlot: () => ({ enabled: false, targets: [], failOpen: false }), resolveReranker: () => undefined },
         authorize: () => createActor({ subject: 'u1', roles: ['user'], scopes: ['svc:data:read', 'svc:data:delete'] }),
         audit: () => undefined,
         csrf: false as const,

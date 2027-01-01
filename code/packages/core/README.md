@@ -309,7 +309,8 @@ or `rights`/`admin` area, a tool named like a settings-agent tool
 (`list_settings`, `read_setting`, `propose_config_diff`), and a write or delete
 tool marked `readOnly`. For af-keys (`service: 'keys'`) no tool that creates
 keys or changes rights is accepted. `knowledge` is a list of `AgentSkill`
-injected into the system prompt.
+injected into the system prompt. `modelRoles` needs `resolveRole` and `getSlot`,
+which says whether the role `pii_guard` has a model.
 
 Tools the actor's rights do not cover are not sent to the model; a call to one
 is refused as an unknown tool. A tool that deletes (right verb `delete` or
@@ -329,6 +330,8 @@ one for `validateBuiltInAgents`.
 SSE), `POST /api/data-agent/actions/{id}/confirm`, and
 `POST /api/data-agent/actions/{id}/reject`. `basePath` changes the prefix;
 `buildDataAgentOpenApiRoutes` describes these endpoints. Run core migrations first.
+`modelRoles` also needs `resolveReranker`, the `/rerank` model of the role
+`reranker` or `undefined`.
 
 Chat requires `<service>:data:read` (`requiredRight` overrides it). Authentication
 must return the current actor on every request. Delete and `destructive` tools
