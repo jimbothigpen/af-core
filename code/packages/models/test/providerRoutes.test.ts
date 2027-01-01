@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createActor,
   createInMemoryAuditStore,
@@ -534,15 +534,19 @@ describe('providerRoutes', () => {
           expect(createRes.status).toBe(201);
           expect(pubsub.publishedChannels).toContain(CONFIG_INVALIDATE_CHANNEL);
 
-          // Wait a tick for async background reload on inst2
-          await new Promise((r) => setTimeout(r, 25));
-
-          const list2Res = await inst2.router(jsonReq('/api/providers', 'GET'));
-          expect(list2Res.status).toBe(200);
-          const list2 = (await list2Res.json()) as {
-            providers: Array<{ name: string; config: Record<string, unknown> }>;
-          };
-          expect(list2.providers).toHaveLength(1);
+          // inst2 reloads in the background: wait for the result, not for a fixed time
+          const list2 = await vi.waitFor(
+            async () => {
+              const res = await inst2.router(jsonReq('/api/providers', 'GET'));
+              expect(res.status).toBe(200);
+              const body = (await res.json()) as {
+                providers: Array<{ name: string; config: Record<string, unknown> }>;
+              };
+              expect(body.providers).toHaveLength(1);
+              return body;
+            },
+            { timeout: 5000, interval: 25 },
+          );
           expect(list2.providers[0]?.name).toBe('Replica Provider');
           expect(list2.providers[0]?.config.apiKey).toBe(REDACTED);
         } finally {
