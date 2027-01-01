@@ -237,7 +237,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         environment: async () => {
           const call = ++calls;
           if (call === 2) {
-            concurrent = store.saved();
+            concurrent = Promise.resolve(store.saved());
             await started;
           }
           if (call === 3) {

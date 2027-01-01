@@ -38,6 +38,8 @@ export interface DbInfraStoreOptions {
 const SECTIONS = ['redis', 's3'] as const;
 type Section = (typeof SECTIONS)[number];
 type Entry = Section | 'version';
+/** The saved rows, and why `bootstrap.json` could not be imported in the read that loaded them. */
+type Read = { stored: Map<string, ConfigRow>; failure?: { error: unknown } };
 
 const rowKey = (name: Entry): string => `infra_settings.${name}`;
 
@@ -60,6 +62,8 @@ function changes(name: Section, next: InfraSection, environment: InfraSection): 
 
 /** Formats an import failure for logs and errors without exposing file contents or secrets. */
 function describeImportError(error: unknown): string {
+  // Safe for callers by contract, such as the missing APP_ENCRYPTION_KEY.
+  if (error instanceof PublicError) return error.message;
   if (
     error instanceof SyntaxError ||
     (error instanceof Error &&
@@ -86,7 +90,6 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
     // Log a sanitized cause: JSON errors can quote file contents, secrets included.
     ((error) => console.warn(`bootstrap.json could not be imported (${describeImportError(error)}); saved settings are unchanged`));
   let imported = false;
-  let importError: unknown = null;
 
   const table = async () => createDbConfigStore(await database());
 
@@ -107,8 +110,7 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
     return (await table()).compareAndSet!(row, before?.value ?? null);
   }
 
-  async function importBootstrap(stored: Map<string, ConfigRow>): Promise<boolean> {
-    importError = null;
+  async function importBootstrap(stored: Map<string, ConfigRow>): Promise<{ added: boolean; failure?: Read['failure'] }> {
     const current = await environment();
     const added: ConfigRow[] = [];
     try {
@@ -124,20 +126,20 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
         added.push(encode(name, changes(name, { ...base, ...decryptSecretsInObject(found, { env }) }, base)));
       }
     } catch (error) {
-      importError = error;
       onImportError(error);
-      return false;
+      return { added: false, failure: { error } };
     }
     // Insert only: a value saved meanwhile wins.
     for (const row of added) await write(row, undefined);
     imported = true;
-    return added.length > 0;
+    return { added: added.length > 0 };
   }
 
-  async function read(): Promise<Map<string, ConfigRow>> {
+  async function read(): Promise<Read> {
     const stored = await rows();
-    if (!imported && (await importBootstrap(stored))) return rows();
-    return stored;
+    if (imported) return { stored };
+    const { added, failure } = await importBootstrap(stored);
+    return { stored: added ? await rows() : stored, failure };
   }
 
   function merge(current: InfraConfig, stored: Map<string, ConfigRow>): InfraConfig {
@@ -159,16 +161,18 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
     environment,
 
     async saved() {
-      const stored = await read();
+      const { stored } = await read();
       return merge(await environment(), stored);
     },
 
     async save(patch) {
-      const stored = await read();
+      const { stored, failure } = await read();
       const current = await environment();
-      if (importError !== null && SECTIONS.some((name) => patch[name] && current[name] && !stored.has(rowKey(name)))) {
-        throw new Error(
-          `Cannot save infrastructure settings while bootstrap.json is unreadable (${describeImportError(importError)})`,
+      if (failure && SECTIONS.some((name) => patch[name] && current[name] && !stored.has(rowKey(name)))) {
+        throw new PublicError(
+          400,
+          'invalid_request',
+          `Cannot save infrastructure settings while bootstrap.json cannot be imported (${describeImportError(failure.error)})`,
         );
       }
       // Fails here, before any write, when a saved value cannot be read.
