@@ -27,7 +27,8 @@ const columns = {
  * Database work is counted: statements, rows per fetch and query plans. Work in JavaScript
  * has nothing to count, so the CPU time of a batch is compared between two table sizes.
  */
-const BATCH_SIZE = 500;
+/** Smaller than the default of 500, so that work which grows with the batches done stands out from a batch's own. */
+const BATCH_SIZE = 100;
 /** No statement outside the batch loops may run more often than this, whatever the table size. */
 const FIXED_RUNS = 4;
 /** SQLite splits a batch into this many inserts at most, to stay under its parameter limit. */
@@ -70,19 +71,20 @@ function countRows(statement: Statement, count: number): void {
   statement.maxRows = Math.max(statement.maxRows, count);
 }
 
-function median(values: number[]): number {
+/** Noise only adds time, and growth is in every batch: a low value of the samples shows it best. */
+function lowerQuartile(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)]!;
+  return sorted[Math.floor(sorted.length / 4)]!;
 }
 
 /**
  * Checks that a conversion ran one check pass and one copy pass in keyed batches, and
  * nothing else that grows with the table. Returns the two batch reads, check pass first.
  */
-function expectLinearStatements(statements: Map<string, Statement>, rows: number, keyed: RegExp): Statement[] {
+function expectLinearStatements(statements: Map<string, Statement>, rows: number): Statement[] {
   const batches = Math.ceil(rows / BATCH_SIZE);
   const all = [...statements.values()];
-  const reads = all.filter((s) => keyed.test(s.sql));
+  const reads = all.filter((s) => /^\s*SELECT\b/i.test(s.sql) && s.runs > FIXED_RUNS);
   expect(reads.map((s) => s.sql)).toHaveLength(2);
   for (const read of reads) {
     expect(read.sql).not.toMatch(/\bOFFSET\b/i);
@@ -103,9 +105,12 @@ function expectLinearStatements(statements: Map<string, Statement>, rows: number
   return reads;
 }
 
-/** Compares the CPU time of a typical batch of each pass at the two sizes. */
+/** Compares the CPU time of a late batch of each pass, where growth shows most, at the two sizes. */
 function expectFlatBatchCost(small: Statement[], large: Statement[]): string {
-  const cost = (read: Statement) => median(read.cpu.slice(1).map((at, i) => at - read.cpu[i]!));
+  const cost = (read: Statement) => {
+    const batches = read.cpu.slice(1).map((at, i) => at - read.cpu[i]!);
+    return lowerQuartile(batches.slice(-Math.ceil(batches.length / 4)));
+  };
   return ['check', 'copy']
     .map((pass, i) => {
       const [before, after] = [cost(small[i]!), cost(large[i]!)];
@@ -196,7 +201,7 @@ async function convertSqlite(rows: number): Promise<Statement[]> {
 
     try {
       await withTransaction(client, async (tx) => {
-        await convertTable(tx, { table: 'audit_logs', columns });
+        await convertTable(tx, { table: 'audit_logs', columns, batchSize: BATCH_SIZE });
       });
     } finally {
       (sqlite as unknown as { prepare: typeof sqlite.prepare }).prepare = origPrepare;
@@ -207,7 +212,7 @@ async function convertSqlite(rows: number): Promise<Statement[]> {
     expect(copied.n).toBe(rows);
     expect(backup.n).toBe(rows);
 
-    const reads = expectLinearStatements(statements, rows, /\bWHERE rowid > \?/i);
+    const reads = expectLinearStatements(statements, rows);
     // The first batch of each pass walks the key and stops at its limit: it sorts nothing.
     const firstReads = [...statements.values()].filter((s) => /\bORDER BY rowid LIMIT \?/i.test(s.sql) && !reads.includes(s));
     expect(firstReads).toHaveLength(2);
@@ -268,6 +273,7 @@ describe.skipIf(!testDbUrl)('convertTable large table (postgres)', () => {
   async function convertPg(rows: number): Promise<Statement[]> {
     await schema.reset();
     return withPgClient(async (client) => {
+      if (client.backend !== 'postgres') throw new Error('Expected postgres client');
       await client.pool.query(`
         CREATE TABLE audit_logs (
           id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -308,7 +314,7 @@ describe.skipIf(!testDbUrl)('convertTable large table (postgres)', () => {
 
       try {
         await withTransaction(client, async (tx) => {
-          await convertTable(tx, { table: 'audit_logs', columns });
+          await convertTable(tx, { table: 'audit_logs', columns, batchSize: BATCH_SIZE });
         });
       } finally {
         (client.pool as unknown as { connect: typeof client.pool.connect }).connect = origConnect;
@@ -321,7 +327,7 @@ describe.skipIf(!testDbUrl)('convertTable large table (postgres)', () => {
       expect(copied[0]?.n).toBe(rows);
       expect(backup[0]?.n).toBe(rows);
 
-      const reads = expectLinearStatements(statements, rows, /\bWHERE ctid > \$2::tid\b/i);
+      const reads = expectLinearStatements(statements, rows);
       for (const read of reads) {
         // One run for each batch, and one that finds the end.
         expect(read.runs).toBe(Math.ceil(rows / BATCH_SIZE) + 1);
