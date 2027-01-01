@@ -6,7 +6,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Added
 
-- **Non-breaking** (`@agent-fabric/core`): new option `keepIds` of `redactText`, `redactSensitiveFields`, `createLogger` and the other redaction helpers: every `Bearer` value is removed, whatever its length, also in `x-Bearer abc`, and ids are no longer removed for their length or prefix. A bare key or token that nothing names as a secret stays in this mode. The default does not change. See the upgrade guide.
+- **Non-breaking** (`@agent-fabric/core`): new option `keepIds` of `redactText`, `redactSensitiveFields`, `createLogger` and the other redaction helpers: every `Bearer` value and HTTP `Basic` credential is removed, whatever its length, also in `x-Bearer abc`, and ids are no longer removed for their length or prefix. A bare key or token that nothing names as a secret stays in this mode. The default does not change. See the upgrade guide.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a regex that only redacts text as own `rbac-actor`.
 - **Non-breaking** (`@agent-fabric/core`): a tool's `execute` gets `context.actor` (`subject`, `roles`, `scopes`, `grants`) of the signed-in person, and for a confirmed action of the person confirming it, so a service tool can attribute a write, filter per user and apply finer rights. It is never read from the model's arguments. `createAgentRunner` takes `actor`; new type `AgentToolActor`.
 - **Non-breaking** (`@agent-fabric/core`): the Assistant shows a tool call that awaits confirmation as "waiting for confirmation" instead of "ok", and afterwards what was decided. `AssistantToolActivity.status` can be `pending`, and `AssistantChat` takes `decisions`.

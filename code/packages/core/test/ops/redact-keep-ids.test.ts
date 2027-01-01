@@ -19,6 +19,7 @@ describe('keepIds redaction', () => {
       ['Authorization: Bearer abc', `Authorization: Bearer ${REDACTED}`],
       ['Bearer "abc" sent', `Bearer "${REDACTED}" sent`],
       ['Bearer Bearer abc', `Bearer ${REDACTED}`],
+      ['Bearer x-Bearer abc', `Bearer ${REDACTED}`],
       ['got Bearer ab|c:d%e, retry', `got Bearer ${REDACTED}, retry`],
       ['{"h":"Bearer abc"}', `{"h":"Bearer ${REDACTED}"}`],
     ];
@@ -40,6 +41,9 @@ describe('keepIds redaction', () => {
       [`Basic ${b64('user:pw').replace(/=+$/, '')}, retry`, `Basic ${REDACTED}, retry`],
       [`Basic "${pair}"`, `Basic "${REDACTED}"`],
       [`Basic Basic ${pair}`, `Basic ${REDACTED}`],
+      [`basic x-Basic ${pair}`, `basic ${REDACTED}`],
+      [`Bearer Basic ${pair}`, `Bearer ${REDACTED} ${REDACTED}`],
+      ['Authorization: Basic Bearer abc', `Authorization: Basic Bearer ${REDACTED}`],
       // Named by the header, so removed whatever it holds.
       ['Authorization: Basic abc', `Authorization: Basic ${REDACTED}`],
       ['{"proxy-authorization":"Basic abc"}', `{"proxy-authorization":"Basic ${REDACTED}"}`],

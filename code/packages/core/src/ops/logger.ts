@@ -241,8 +241,8 @@ export interface StripInternalPathsOptions {
 export interface SecretDetectionOptions {
   strict?: boolean;
   /**
-   * Keep ordinary ids: every `Bearer` value is removed, whatever its length, and
-   * values are not judged by their length or prefix, so a key or token that
+   * Keep ordinary ids: every `Bearer` value and `Basic` credential is removed,
+   * whatever its length, and values are not judged by their length or prefix, so a key or token that
    * nothing around it names as a secret stays. PEM private keys, URL passwords
    * and labelled secrets are still removed. Overrides `strict`.
    */
@@ -258,11 +258,29 @@ export interface RedactingTransformOptions extends SecretDetectionOptions {
   maxBufferBytes?: number;
 }
 
+/** What ends a credential in free text: white space, a quote, a backslash, a bracket, `,` or `;`. */
+const CREDENTIAL = String.raw`[^\s"'\x60,;\\<>()[\]{}]+`;
+
 /**
  * Any `Bearer` value, also where the word is part of a longer one (`x-Bearer abc`).
- * It ends at white space, a quote, a backslash, a bracket, `,` or `;`.
  */
-const ANY_BEARER = /(Bearer)(\s+(?:Bearer\s+)*["']?)[^\s"'`,;\\<>()[\]{}]+/gi;
+const ANY_BEARER = new RegExp(`(Bearer)(\\s+(?:[^\\s"']*Bearer\\s+)*["']?)${CREDENTIAL}`, 'gi');
+
+/** `Basic` and what follows it; the first group is set where an `Authorization` header names it. */
+const ANY_BASIC = new RegExp(
+  `(Authorization\\\\?["']?\\s*[:=]\\s*\\\\?["']?)?(Basic)(\\s+(?:[^\\s"']*Basic\\s+)*["']?)(?!Bearer\\s)(${CREDENTIAL})`,
+  'gi',
+);
+
+/**
+ * True for base64 of `user:password` (RFC 7617: a colon and no control
+ * characters). `Basic` is an ordinary word, so what follows it in prose stays.
+ */
+function isBasicCredential(value: string): boolean {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.includes(':') && !bytes.some((byte) => byte < 32 || byte === 127);
+}
 
 function applyRedactions(text: string, options: SecretDetectionOptions, findings?: SecretFinding[]): string {
   const record = (kind: SecretKind, index: number, length: number): void => {
@@ -277,6 +295,12 @@ function applyRedactions(text: string, options: SecretDetectionOptions, findings
     .replace(URL_PASSWORD, (_all, prefix: string, pass: string, at: string, offset: number) => {
       record('url-password', offset + prefix.length, pass.length);
       return `${prefix}${REDACTED}${at}`;
+    })
+    .replace(options.keepIds ? ANY_BASIC : NEVER, (all, header: string | undefined, word: string, gap: string, value: string, offset: number) => {
+      const credential = value.replace(/\.+$/, '');
+      if (!header && !isBasicCredential(credential)) return all;
+      record('header', offset, all.length);
+      return `${header ?? ''}${word} ${/["']$/.exec(gap)?.[0] ?? ''}${REDACTED}${value.slice(credential.length)}`;
     })
     .replace(options.keepIds ? ANY_BEARER : NEVER, (all, word: string, gap: string, offset: number) => {
       record('bearer', offset, all.length);

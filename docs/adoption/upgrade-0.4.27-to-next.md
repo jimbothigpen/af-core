@@ -400,6 +400,11 @@ With `keepIds`:
 - Every `Bearer` value is removed, whatever its length and the case of the word,
   also in `x Bearer abc` and `x-Bearer abc`. Prose is affected too: `Bearer token`
   becomes `Bearer [REDACTED]`.
+- HTTP `Basic` credentials are removed, also in `x-Basic ...`. Because "basic" is
+  an ordinary word, a value counts only if it is the base64 of `user:password`,
+  or if `Authorization:` or `Proxy-Authorization:` stands before it. Other text
+  after "basic" stays, so a malformed or cut-off credential without that header
+  can stay too.
 - PEM private keys, URL passwords, `x-api-key:` headers, `"password":"..."` and
   `password=`, `token=`, `secret=`, `api_key=` are removed.
 - Nothing is removed for its length or prefix, and `strict` is ignored. A bare
