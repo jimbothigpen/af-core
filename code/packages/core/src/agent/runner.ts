@@ -46,6 +46,7 @@ import type {
   AgentStepTrace,
   AgentStream,
   AgentTool,
+  AgentToolActor,
   AgentToolResult,
 } from './types.js';
 
@@ -269,6 +270,16 @@ interface ToolContext {
   toolDefs: ChatToolDefinition[];
 }
 
+/** A fresh copy for one tool call, so a tool cannot change the rights anyone else sees. */
+export function toToolActor(actor: Partial<AgentToolActor>): AgentToolActor {
+  return {
+    ...(actor.subject ? { subject: actor.subject } : {}),
+    roles: [...(actor.roles ?? [])],
+    scopes: [...(actor.scopes ?? [])],
+    grants: [...(actor.grants ?? [])],
+  };
+}
+
 async function executeTool(
   call: ChatToolCall,
   context: ToolContext,
@@ -277,7 +288,7 @@ async function executeTool(
   maxChars: number,
   tenantId: string,
   now: () => number,
-  errorOptions: Pick<AgentRunnerConfig, 'logger' | 'onError'>,
+  config: Pick<AgentRunnerConfig, 'actor' | 'logger' | 'onError'>,
 ): Promise<AgentToolResult> {
   const startedAt = now();
   const tool = context.toolMap.get(call.name);
@@ -313,7 +324,15 @@ async function executeTool(
       throw signal.reason ?? new Error('aborted');
     }
     const output = await raceAbort(
-      Promise.resolve(tool.execute(validation.data, { signal, step, toolCallId: call.id, tenantId })),
+      Promise.resolve(
+        tool.execute(validation.data, {
+          signal,
+          step,
+          toolCallId: call.id,
+          tenantId,
+          ...(config.actor ? { actor: toToolActor(config.actor) } : {}),
+        }),
+      ),
       signal,
     );
     const budget = applyOutputBudget(output, maxChars);
@@ -328,8 +347,8 @@ async function executeTool(
     const publicErrorText = signal.aborted
       ? 'outcome unknown: cancelled'
       : resolvePublicAgentError(error, {
-          logger: errorOptions.logger,
-          onError: errorOptions.onError,
+          logger: config.logger,
+          onError: config.onError,
           context: { source: 'tool', toolName: call.name, toolCallId: call.id },
           logMessage: 'Agent tool error',
         }).message;

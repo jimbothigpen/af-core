@@ -46,6 +46,7 @@ import {
 } from './dataAgent.js';
 import { NoModelForRoleError } from './settingsAgent.js';
 import { paragraphsAroundTools } from './paragraphs.js';
+import { toToolActor } from './runner.js';
 import { createSseResponse, resolvePublicAgentError } from './sse.js';
 import type { AgentSkill, AgentTool, ChatMessage } from './types.js';
 
@@ -634,6 +635,7 @@ async function handleConfirm(request: Request, id: string, options: DataAgentRou
         step: 0,
         toolCallId: `confirm:${row.id}`,
         tenantId,
+        actor: toToolActor(dataActor),
       });
       confirmed = { actionId: row.id, tool: action.tool, args: action.args, ok: true, output };
     } catch (error) {

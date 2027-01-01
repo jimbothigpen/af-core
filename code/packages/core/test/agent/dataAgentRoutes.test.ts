@@ -238,6 +238,53 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       return server;
     }
 
+    it('gives the tool the signed-in actor in chat and the confirming actor on confirm', async () => {
+      const seen: unknown[] = [];
+      const recording = (name: string, right: string): AgentTool => ({
+        name,
+        description: name,
+        right,
+        inputSchema: z.object({ id: z.string() }),
+        execute: (_args, context) => {
+          seen.push({ name, tenantId: context.tenantId, actor: structuredClone(context.actor) });
+          return { ok: true };
+        },
+      });
+      // The model claims to be somebody else; only the signed-in actor counts.
+      const args = JSON.stringify({ id: 'p1', actor: { subject: 'mallory', roles: ['admin'] } });
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Waiting.' }
+          : {
+              tool_calls: ['get_page', 'delete_page'].map((name, index) => ({
+                id: `c${index}`,
+                type: 'function' as const,
+                function: { name, arguments: args },
+              })),
+            },
+      );
+      closers.push(server.close);
+      const { route } = setup(server.baseUrl, [
+        recording('get_page', 'wiki:data:read'),
+        recording('delete_page', 'wiki:data:delete'),
+      ]);
+
+      const events = await readSseEvents(await route(post('/chat', 'alice', { input: 'Delete page p1' })));
+      const pending = events.find((event) => event.type === 'pending_action');
+      const actor = { subject: 'alice', roles: ['user'], scopes: users.alice!.scopes, grants: [] };
+      expect(seen).toEqual([{ name: 'get_page', tenantId: 'default', actor }]);
+
+      // Rights changed since the question: the tool gets those held at confirmation.
+      users.alice = { subject: 'alice', scopes: ['wiki:data:read', 'wiki:data:delete'] };
+      const confirmed = await route(post(`/actions/${String(pending!.id)}/confirm`, 'alice'));
+      expect(confirmed.status).toBe(200);
+      expect(seen[1]).toEqual({
+        name: 'delete_page',
+        tenantId: 'default',
+        actor: { ...actor, scopes: ['wiki:data:read', 'wiki:data:delete'] },
+      });
+    });
+
     it('runs a delete only after the same actor confirms, once, from the stored pending action', async () => {
       const server = await deleteServer();
       const deleted: string[] = [];

@@ -15,6 +15,18 @@ import type {
   TokenUsage,
 } from '../ai/client.js';
 
+/**
+ * The signed-in person a tool runs for, with the rights they hold. It comes from the
+ * caller's authentication, never from the model.
+ */
+export interface AgentToolActor {
+  /** Stable identity of the person; absent when their authentication gives none. */
+  subject?: string;
+  roles: readonly string[];
+  scopes: readonly string[];
+  grants: readonly string[];
+}
+
 /** Runtime context handed to a local tool executor. */
 export interface AgentToolContext {
   /** Aborts when the run times out or the caller cancels. */
@@ -25,6 +37,11 @@ export interface AgentToolContext {
   toolCallId: string;
   /** Tenant scope for the run; defaults to `'default'`. */
   tenantId: string;
+  /**
+   * Who the call is for: in a chat the person asking, for a confirmed action the
+   * person confirming. Absent when the runner was given no `actor`.
+   */
+  actor?: AgentToolActor;
 }
 
 /**
@@ -255,6 +272,8 @@ export interface AgentRunnerConfig {
   modelRole: string;
   /** Tenant scope for the run; defaults to `'default'`. */
   tenantId?: string;
+  /** The signed-in person the run works for; handed to every tool as `context.actor`. */
+  actor?: Partial<AgentToolActor>;
   /** Maps a role to a `ChatModel` (typically a `FallbackLLM`). */
   resolveModel: AgentModelResolver;
   /** Base system prompt. */

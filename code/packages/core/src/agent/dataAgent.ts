@@ -20,7 +20,7 @@ import {
   defineBuiltInAgent,
   type BuiltInAgentDefinition,
 } from './definitions.js';
-import { createAgentRunner, type AgentRunOptions, type ResumableAgentRunner } from './runner.js';
+import { createAgentRunner, toToolActor, type AgentRunOptions, type ResumableAgentRunner } from './runner.js';
 import { NoModelForRoleError, SETTINGS_AGENT_TOOLS } from './settingsAgent.js';
 import type {
   AgentInput,
@@ -349,6 +349,7 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
       options.additionalInstructions,
     ),
     tools: offered,
+    actor,
     ...(options.knowledge ? { skills: options.knowledge } : {}),
     maxSteps: options.maxSteps ?? 8,
     timeoutMs: options.timeoutMs ?? 60_000,
@@ -415,6 +416,7 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
         step: 0,
         toolCallId: `confirm:${actionId}`,
         tenantId: confirming.tenantId ?? 'default',
+        actor: toToolActor(confirming),
       });
       return { actionId, tool: stored.action.tool, args: stored.action.args, ok: true, output };
     } catch (error) {

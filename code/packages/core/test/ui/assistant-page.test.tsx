@@ -318,6 +318,28 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       return pending;
     }
 
+    const toolLine = (pending: Element): Element =>
+      pending.closest('[data-component="assistant-chat"]')!.querySelector('[aria-label="Tool activity"] li')!;
+
+    it('shows that a pending delete waits for confirmation, not that it went well', async () => {
+      const pending = await pendingDelete([]);
+      const line = toolLine(pending);
+      expect(line.textContent).toBe('delete_page — waiting for confirmation');
+      expect(line.getAttribute('data-tool-status')).toBe('pending');
+    });
+
+    for (const [decision, state, text] of [
+      ['Confirm', 'applied', 'delete_page — ok'],
+      ['Reject', 'rejected', 'delete_page — rejected, not run'],
+    ] as const) {
+      it(`stops showing the wait after ${decision}`, async () => {
+        const pending = await pendingDelete([]);
+        await click(pending, decision);
+        await waitFor(() => pending.getAttribute('data-state') === state);
+        await waitFor(() => toolLine(pending).textContent === text);
+      });
+    }
+
     it('runs a pending delete when its card is confirmed', async () => {
       const deleted: string[] = [];
       const pending = await pendingDelete(deleted);

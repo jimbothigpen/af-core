@@ -570,3 +570,51 @@ describe('confirmPendingAction', () => {
     expect(runs).toBe(0);
   });
 });
+
+describe('the actor handed to a data agent tool', () => {
+  it('is the signed-in actor in chat and the confirming actor on confirm', async () => {
+    const seen: unknown[] = [];
+    const recording = (name: string, right: string): AgentTool => ({
+      name,
+      description: name,
+      right,
+      inputSchema: z.object({ id: z.string() }),
+      execute: (_args, context) => {
+        seen.push(structuredClone(context.actor));
+        // A tool that changes what it got changes nobody's rights.
+        (context.actor?.roles as string[] | undefined)?.push('admin');
+        return { ok: true };
+      },
+    });
+    const args = JSON.stringify({ id: 'p1', actor: { subject: 'mallory' } });
+    const server = await startFakeModelServer((_req, index) =>
+      index === 0
+        ? {
+            tool_calls: ['get_page', 'get_page', 'delete_page'].map((name, call) => ({
+              id: `c${call}`,
+              type: 'function' as const,
+              function: { name, arguments: args },
+            })),
+          }
+        : { content: 'Waiting.' },
+    );
+    try {
+      const actor = { subject: 'alice', roles: ['user'], scopes: ['wiki:data:read', 'wiki:data:delete'] };
+      const agent = createDataAgent({
+        service: 'wiki',
+        tools: [recording('get_page', 'wiki:data:read'), recording('delete_page', 'wiki:data:delete')],
+        actor,
+        modelRoles: setupModelRoles(server.baseUrl),
+      });
+      const result = await agent.run('Delete page p1');
+      const asked = { subject: 'alice', roles: ['user'], scopes: actor.scopes, grants: [] };
+      expect(seen).toEqual([asked, asked]);
+      expect(actor.roles).toEqual(['user']);
+
+      await agent.confirmPendingAction(result.pendingAction!.id, { ...actor, grants: ['wiki:data:write'] });
+      expect(seen[2]).toEqual({ ...asked, grants: ['wiki:data:write'] });
+    } finally {
+      await server.close();
+    }
+  });
+});
