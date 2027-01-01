@@ -111,6 +111,20 @@ export type {
 } from './assistantRoutes.js';
 
 export {
+  DEFAULT_DATA_AGENT_ACTION_TTL_MS,
+  buildDataAgentOpenApiRoutes,
+  createDataAgentHandlers,
+  createDataAgentRoutes,
+} from './dataAgentRoutes.js';
+export type {
+  DataAgentAuthorize,
+  DataAgentHandlers,
+  DataAgentOpenApiOptions,
+  DataAgentRouteAction,
+  DataAgentRoutesOptions,
+} from './dataAgentRoutes.js';
+
+export {
   SSE_HEADERS,
   createSseResponse,
   encodeSseEvent,

@@ -307,6 +307,34 @@ and the tool runs only when the same actor calls
 definition and `dataAgentDefinition({ service, tools })` builds a per-service
 one for `validateBuiltInAgents`.
 
+### Data agent HTTP routes
+
+`createDataAgentRoutes({ db, service, tools, modelRoles, authorize, audit })` and
+`createDataAgentHandlers` expose `POST /api/data-agent/chat` (JSON `{ input }`,
+SSE), `POST /api/data-agent/actions/{id}/confirm`, and
+`POST /api/data-agent/actions/{id}/reject`. `basePath` changes the prefix;
+`buildDataAgentOpenApiRoutes` describes these endpoints. Run core migrations first.
+
+Chat requires `<service>:data:read` (`requiredRight` overrides it). Authentication
+must return the current actor on every request. Delete and `destructive` tools
+produce `pending_action` SSE events with `id`, `tool`, validated `args`, and
+`expiresAt`. Ordinary non-destructive writes still run directly, as in
+`createDataAgent`; mark writes `destructive: true` when they need confirmation.
+Pending actions live in `af_agent_decisions` on PostgreSQL or SQLite, survive
+route recreation, belong to the requesting subject and tenant, and expire after
+15 minutes (`actionTtlMs` overrides it).
+
+Confirmation rechecks current actor rights, tool right, and input schema before
+atomically consuming the decision. Concurrent or later confirmations cannot run
+it again. Consumption precedes execution: failed or interrupted executions cannot
+be retried with the same id; `applied` means confirmation was consumed, not proof
+that external effects succeeded. Confirmation returns `{ actionId, tool, args,
+ok, output?, error? }`. Rejection never runs the tool. Both decisions emit audit
+entries (`data_agent_action.confirm` / `.reject`); audit failures call `onError`
+without reopening consumed actions. CSRF checks apply by default; configure
+`csrf` consistently with service authentication. Decisions use the same 90-day
+retention default as the settings assistant (`retentionDays` overrides it).
+
 ### MCP Client
 
 `createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.

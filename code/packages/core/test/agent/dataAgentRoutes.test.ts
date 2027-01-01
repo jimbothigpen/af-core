@@ -292,6 +292,33 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(audit).toHaveLength(1);
     });
 
+    it('claims a confirmation atomically before running an asynchronous delete', async () => {
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => { release = resolve; });
+      let started!: () => void;
+      const running = new Promise<void>((resolve) => { started = resolve; });
+      const tool = deletePageTool(deleted);
+      const execute = tool.execute;
+      tool.execute = async (args, context) => {
+        started();
+        await waiting;
+        return execute(args, context);
+      };
+      const { route } = setup(server.baseUrl, [tool]);
+      const { id } = await proposeDelete(route, deleted);
+      const first = route(post(`/actions/${id}/confirm`, 'alice'));
+      await running;
+      const second = await route(post(`/actions/${id}/confirm`, 'alice'));
+      const reject = await route(post(`/actions/${id}/reject`, 'alice'));
+      release();
+      expect(second.status).toBe(409);
+      expect(reject.status).toBe(409);
+      expect((await first).status).toBe(200);
+      expect(deleted).toEqual(['p1']);
+    });
+
     it('refuses foreign and other-tenant actors and leaves the pending action for its owner', async () => {
       const server = await deleteServer();
       const deleted: string[] = [];
@@ -431,7 +458,9 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
       expect((await route(post('/chat', null, { input: 'hi' }))).status).toBe(401);
       expect((await route(post('/chat', 'nobody', { input: 'hi' }))).status).toBe(403);
-      expect((await route(post('/chat', 'reader', { input: 'hi' }))).status).toBe(200);
+      const readerResponse = await route(post('/chat', 'reader', { input: 'hi' }));
+      expect(readerResponse.status).toBe(200);
+      await readSseEvents(readerResponse);
       expect(server.requests).toHaveLength(1);
 
       const csrf = await route(
