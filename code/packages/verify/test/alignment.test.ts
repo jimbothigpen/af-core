@@ -1152,24 +1152,10 @@ describe('rights and audit contract used through core', () => {
     const report = checkAlignment(dir, catalogue);
     expect(state(report, rights.id)).toBe('used');
     expect(state(report, 'ai-fallback')).toBe('used');
-    const configured = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as {
-      alignment: { noPlace: Record<string, string> };
-    };
-    const noPlace = Object.keys(configured.alignment.noPlace);
-    // The template is no authorization server, so ui-oauth-consent is not applicable (and its old noPlace is removable).
+    // The template is no authorization server, so ui-oauth-consent is not applicable.
     expect(state(report, 'ui-oauth-consent')).toBe('not-applicable');
-    const refused = noPlace;
-    expect(report.errors).toHaveLength(refused.length);
-    const text = report.errors.join('\n');
-    // Answers the template keeps, although core's part is what the template imports and calls.
-    const inUse = ['bootstrap-config', 'db-pagination', 'in-memory-rate-limiter', 'reranking'];
-    for (const id of refused) {
-      if (inUse.includes(id)) {
-        expect(text).toContain(`noPlace "${id}" is in use`);
-      } else {
-        expect(text).toMatch(new RegExp(`noPlace "${id}" (?:is not on the reviewed allow-list|is not needed)`));
-      }
-    }
+    // The template is the working example: it passes with no stale or missing answer.
+    expect(report.errors).toEqual([]);
   });
 });
 
