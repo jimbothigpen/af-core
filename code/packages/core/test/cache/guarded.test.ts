@@ -79,6 +79,17 @@ interface FakeRedisOptions {
   failOn?: Set<string>;
 }
 
+describe('guarded cache with a port-only standalone config', () => {
+  it('uses Redis on localhost at that port', async () => {
+    const connect = vi.fn(async () => null);
+    const cache = createGuardedCache({ keyPrefix: 'af:test:port:', redisConfig: { backend: 'standalone', port: 6380 }, connect });
+    expect(cache.enabled).toBe(true);
+    await cache.get('key');
+    expect(connect).toHaveBeenCalledTimes(1);
+    await cache.close();
+  });
+});
+
 function makeFakeRedis(opts: FakeRedisOptions = {}) {
   const store = new Map<string, string>();
   const ttls = new Map<string, number>();

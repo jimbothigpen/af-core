@@ -18,6 +18,9 @@
 - **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
 - **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` also scan the repository root, and rule 11 accepts the CI workflow only at the repository root.
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values, keeping the HTTP status only.
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/core`): an empty `REDIS_PASSWORD` or `REDIS_SENTINEL_PASSWORD` is read as unset, so login keeps denying when that Redis is down instead of counting per process. A standalone Redis setting with only a `port` is accepted as localhost on that port, by the settings save and test and by the guarded cache.
 
 ## 0.4.27 — 2027-01-01
 

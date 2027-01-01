@@ -22,6 +22,7 @@ beforeEach(() => {
   // A new module instance is a restarted process: the route holds no limiter.
   vi.resetModules();
   savedRedisConfig.mockReset();
+  vi.unstubAllEnvs();
   vi.stubEnv('REDIS_URL', '');
   vi.stubEnv('LOCAL_ADMIN_USERNAME', 'breakglass-admin');
   vi.stubEnv('LOCAL_ADMIN_PASSWORD_HASH', adminHash);
@@ -83,6 +84,18 @@ describe('local login with saved Redis settings', () => {
     expect(await login('nobody-unreachable', 'wrong')).toBe(401);
     expect(await login('nobody-unreachable', 'wrong')).toBe(401);
     expect(await login('nobody-unreachable', 'wrong')).toBe(429);
+  });
+
+  it.each(['REDIS_PASSWORD', 'REDIS_SENTINEL_PASSWORD'])('keeps denying when that Redis is down and %s is empty', async (name) => {
+    vi.stubEnv('REDIS_URL', 'redis://127.0.0.1:1');
+    vi.stubEnv(name, '');
+    // The real reader of the saved settings, with nothing saved.
+    const actual = await vi.importActual<typeof import('../src/lib/infra')>('@/lib/infra');
+    savedRedisConfig.mockImplementation(() => actual.savedRedisConfig());
+    const login = await loginRoute();
+    expect(await login()).toBe(429);
+    expect(savedRedisConfig).toHaveBeenCalledTimes(1);
+    await expect(savedRedisConfig.mock.results[0]!.value).resolves.toMatchObject({ url: 'redis://127.0.0.1:1' });
   });
 
   it('keeps denying when the Redis of the environment does not answer', async () => {
