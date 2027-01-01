@@ -5,11 +5,12 @@
  */
 
 import { createServiceAgents, type ServiceAgents } from '@agent-fabric/core/agent';
+import type { StandardModelRoleKey } from '@agent-fabric/core/ai';
 import { createDbAuditStore } from '@agent-fabric/core/db';
 import { createMcpServerRegistry } from '@agent-fabric/core/mcp';
 import { adminCsrf, authorizeActor, getSettingsManager, lazy, logRouteError, unavailable } from './admin';
 import { exampleAgentTools, exampleKnowledge } from './examples';
-import { loadModels, resolveChatRole } from './models';
+import { loadModels, resolveChatRole, resolveReranker } from './models';
 import { config, getDb, migrate } from './server';
 import { settingsSchema } from './settings';
 
@@ -39,7 +40,11 @@ const getAgents = lazy(async (env) => {
       csrf: adminCsrf(env),
     },
     audit: createDbAuditStore(db),
-    modelRoles: { resolveRole: (role: string) => resolveChatRole(models, role, env) },
+    modelRoles: {
+      getSlot: (role: string) => models.roles.getSlot(role as StandardModelRoleKey),
+      resolveRole: (role: string) => resolveChatRole(models, role, env),
+      resolveReranker: () => resolveReranker(models, env),
+    },
     env,
     onError: logRouteError('assistant'),
   });

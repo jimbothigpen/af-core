@@ -17,13 +17,13 @@ import { createDbAuditStore } from '@agent-fabric/core/db';
 import {
   ModelRegistry,
   ModelSlotRunner,
+  RerankerClient,
   createConfigManagerProviderStore,
   createGatewayEndpointResolver,
   createModelRoleRoutes,
   createProviderRoutes,
   decideSystemOne,
   extractTextWithOcr,
-  rerankDocuments,
   scrubPii,
   synthesizeSpeech,
   toChatModel,
@@ -92,6 +92,23 @@ export function resolveChatRole(models: Models, role: string, env: NodeJS.Proces
   });
 }
 
+/** The `/rerank` model of the role `reranker`, with its fallbacks; `undefined` when none can be used. */
+export function resolveReranker({ roles, registry }: Models, env: NodeJS.ProcessEnv): RerankerClient | undefined {
+  const slot = roles.getSlot('reranker');
+  if (!slot.enabled) return undefined;
+  const resolveEndpoint = createGatewayEndpointResolver({
+    getConfiguredProviders: () => registry.activeProviders,
+    env,
+  });
+  const targets = slot.targets.flatMap((target) => {
+    const endpoint = resolveEndpoint(target, target.timeoutMs ?? 15_000);
+    return endpoint
+      ? [{ baseUrl: endpoint.baseURL, model: endpoint.modelKey, headers: endpoint.headers, apiKey: endpoint.apiKey }]
+      : [];
+  });
+  return targets.length > 0 ? new RerankerClient({ targets }) : undefined;
+}
+
 /** True when the assistant has a model to use. */
 export async function hasAgentModel(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const { roles } = await loadModels(env);
@@ -131,14 +148,9 @@ export async function getModelHelpers(env: NodeJS.ProcessEnv = process.env) {
     },
 
     async rerank(query: string, documents: readonly string[]): Promise<RerankResult | null> {
-      const targets = targetsOf('reranker').flatMap((target) => {
-        const endpoint = resolveEndpoint(target, target.timeoutMs ?? 15_000);
-        return endpoint
-          ? [{ baseUrl: endpoint.baseURL, model: endpoint.modelKey, headers: endpoint.headers, apiKey: endpoint.apiKey }]
-          : [];
-      });
-      if (targets.length === 0) return null;
-      const result = await rerankDocuments({ query, documents }, { targets });
+      const reranker = resolveReranker(models, env);
+      if (!reranker) return null;
+      const result = await reranker.rerank({ query, documents });
       if (result.failOpen && !roles.getSlot('reranker').failOpen) throw new Error('Reranking failed');
       return result;
     },

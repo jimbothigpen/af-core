@@ -80,15 +80,38 @@ The agents call the role through `createFallbackLLM`: when a model call fails or
 
 `af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback` and `reranking`. Remove an `alignment.noPlace` entry for either.
 
-When the `reranker` role has a `/rerank` model (from saved settings, `AF_<SERVICE>_ROLE_RERANKER`, or `modelRoles.resolveReranker` / `modelRoles.resolveRole('reranker')`), the data agent ranks `knowledge` entries against the caller's message with `createReranker` before passing them to the model. A chat model on `reranker` is never called, and any failure or timeout falls back to the original order.
+When the `reranker` role has a `/rerank` model (from saved settings, `AF_<SERVICE>_ROLE_RERANKER`, or `modelRoles.resolveReranker`), the data agent ranks `knowledge` entries against the caller's message with `createReranker` before passing them to the model. A chat model on `reranker` is never called, and any failure or timeout falls back to the original order.
 
-A service with the Providers section saves such targets, so it passes `modelRoles`, an object with `resolveRole(role)`. As in `code/template/src/lib/models.ts`:
+A service with the Providers section saves such targets, so it passes `modelRoles`, an object with three functions, all required:
+
+- `getSlot(role)`: the saved setting of the role, from `roles.getSlot`. It says whether `pii_guard` has a model.
+- `resolveRole(role)`: the chat model of `agent` and `pii_guard`.
+- `resolveReranker()`: the `/rerank` model of `reranker`, or `undefined` when it has none.
+
+Without `getSlot` or `resolveReranker`, TypeScript rejects the option and `createServiceAgents` throws a `TypeError` at start: the agents would otherwise send personal data to the model although `pii_guard` has one, and leave `knowledge` unranked.
+
+As in `code/template/src/lib/models.ts` and `assistant.ts`:
 
 1. Create a `ConfigManager` on `createDbConfigStore(db)` with encryption for the provider keys (`APP_ENCRYPTION_KEY`).
 2. Create a `ModelRegistry` on `createConfigManagerProviderStore(manager)`, and the roles with `defineModelRoles(service, { env, settings: manager })` from `@agent-fabric/core/ai`.
 3. Serve `/api/providers` with `createProviderRoutes`, and `/api/model-roles` and `/api/model-roles/test` with `createModelRoleRoutes` (`@agent-fabric/models`).
-4. Pass a `resolveRole` that calls `roles.resolveRole` and builds the model of the saved provider (`toChatModel`).
+4. Pass a `resolveRole` that calls `roles.resolveRole` and builds the model of the saved provider (`toChatModel`), and a `resolveReranker` that gives a `RerankerClient` (`@agent-fabric/models`) for the targets of the saved providers (`createGatewayEndpointResolver`).
 5. Before each request, load what was saved since the last one: `manager.load()`, `registry.reload()`, `roles.invalidate()`.
+
+```ts
+import type { ServiceAgentsOptions } from '@agent-fabric/core/agent';
+import type { ChatModel, RerankEndpoint, RoleCatalogue, RoleSlotTarget, StandardModelRoleKey } from '@agent-fabric/core/ai';
+
+declare const roles: RoleCatalogue<StandardModelRoleKey>; // step 2
+declare const createModel: (target: RoleSlotTarget) => ChatModel | undefined; // step 4
+declare const reranker: () => RerankEndpoint | undefined; // step 4
+
+export const modelRoles: ServiceAgentsOptions['modelRoles'] = {
+  getSlot: (role) => roles.getSlot(role as StandardModelRoleKey),
+  resolveRole: (role) => roles.resolveRole(role as StandardModelRoleKey, { createModel }),
+  resolveReranker: reranker,
+};
+```
 
 The settings page has the `providers`, `modelRoles` and `agents` parts of `standardSettingsSections`, as [0.4.27](./upgrade-0.4.26-to-0.4.27.md) requires.
 

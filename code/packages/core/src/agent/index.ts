@@ -131,6 +131,7 @@ export { createServiceAgents } from './serviceAgents.js';
 export type {
   ServiceAgents,
   ServiceAgentsAction,
+  ServiceAgentsModelRoles,
   ServiceAgentsOptions,
   ServiceAgentsRateLimit,
 } from './serviceAgents.js';
