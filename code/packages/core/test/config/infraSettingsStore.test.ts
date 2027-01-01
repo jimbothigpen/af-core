@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { createActor, type AuditEntryInput } from '../../src/auth/index.js';
@@ -307,7 +308,11 @@ describe('default checks and tests', () => {
   });
 
   it('connects to localhost at the port of a port-only standalone config', async () => {
-    const server = createServer().on('connection', (socket) => socket.on('data', () => socket.write('+PONG\r\n')));
+    // Enough of a Redis for PING: one reply per command, and no RESP3.
+    const server = createTcpServer((socket) => socket.on('data', (data) => {
+      const commands = String(data).match(/^\*\d+\r\n\$\d+\r\n\w+/gm) ?? [];
+      socket.write(commands.map((command) => (/hello$/i.test(command) ? "-ERR unknown command 'hello'\r\n" : '+PONG\r\n')).join(''));
+    }));
     await new Promise<void>((resolve) => server.listen(0, resolve));
     const { port } = server.address() as AddressInfo;
     const saved = (): InfraConfig => ({ redis: { backend: 'standalone', url: '', host: '', port, sentinelHosts: '' } });
@@ -315,7 +320,6 @@ describe('default checks and tests', () => {
     try {
       expect((await test('redis', {})).body).toMatchObject({ ok: true });
     } finally {
-      server.closeAllConnections();
       server.close();
     }
   });

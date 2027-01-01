@@ -84,7 +84,10 @@ function assertUsableRedis(section: InfraSection): void {
   const host = String(section.host ?? '').trim();
   if (backend === 'memory') return;
   if (url && host) throw invalid('Set redis.url or redis.host, not both');
-  if (backend === 'standalone' && !url && !host) {
+  // A port alone means localhost, as the runtime reads it.
+  const port = Number(section.port);
+  const hasPort = Number.isInteger(port) && port > 0 && port <= 65_535;
+  if (backend === 'standalone' && !url && !host && !hasPort) {
     throw invalid('Enter redis.url: the standalone backend needs a server address');
   }
   if (backend === 'sentinel' || (!backend && sentinelHosts)) {
