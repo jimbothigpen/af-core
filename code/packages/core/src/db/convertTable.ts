@@ -603,29 +603,17 @@ function validateConvertOptions(options: ConvertTableOptions): {
   return { spec, table, backupName, batchSize, coreColumns, columns };
 }
 
-async function mapRow(
+function mapValue(
   row: Record<string, unknown>,
-  coreColumns: string[],
-  columns: Record<string, ColumnMapper>,
-  backend: 'postgres' | 'sqlite',
+  coreCol: string,
+  mapper: ColumnMapper,
   /** Values that a directly named column takes instead of the driver's. */
-  exact: Record<string, unknown> = {},
-): Promise<unknown[]> {
-  const values: unknown[] = [];
-  for (const coreCol of coreColumns) {
-    const mapper = columns[coreCol]!;
-    let raw = typeof mapper === 'string' ? (mapper in exact && coreCol.endsWith('_at') ? exact[mapper] : row[mapper]) : await mapper(row);
-    if (raw === undefined) raw = null;
-    if (backend === 'sqlite') {
-      if (raw instanceof Date) {
-        raw = raw.getTime();
-      } else if (typeof raw === 'boolean') {
-        raw = raw ? 1 : 0;
-      }
-    }
-    values.push(raw);
+  exact: Record<string, unknown>,
+): unknown {
+  if (typeof mapper === 'string') {
+    return mapper in exact && coreCol.endsWith('_at') ? exact[mapper] : row[mapper];
   }
-  return values;
+  return mapper(row);
 }
 
 interface PgFkInfo {
@@ -811,7 +799,8 @@ async function checkValuesPg(
   let lastRow = '(0,0)';
   while (true) {
     const { rows: batch } = await tx.client.query<Record<string, unknown>>(
-      `SELECT *, ctid::text AS af_row${timeColumns} FROM ${qTable} WHERE ctid > $2::tid ORDER BY ctid LIMIT $1`,
+      // The Tid Range Scan returns rows in TID order; ORDER BY ctid would sort every remaining row per batch.
+      `SELECT *, ctid::text AS af_row${timeColumns} FROM ${qTable} WHERE ctid > $2::tid LIMIT $1`,
       [batchSize, lastRow],
     );
     if (batch.length === 0) break;
@@ -821,13 +810,20 @@ async function checkValuesPg(
       const exact = takeExactTimes(row, directTimes);
       const values: CheckedValue[] = [];
       for (const coreCol of coreColumns) {
+        const mapper = columns[coreCol]!;
+        if (typeof mapper === 'string') {
+          const value = mapValue(row, coreCol, mapper, exact);
+          values.push({ value: value === undefined ? null : value });
+          continue;
+        }
         try {
-          const [value] = await mapRow(row, [coreCol], columns, 'postgres', exact);
-          values.push({ value });
+          let value = mapValue(row, coreCol, mapper, exact);
+          if (isThenable(value)) value = await value;
+          values.push({ value: value === undefined ? null : value });
         } catch (error) {
           // A database error has aborted the transaction: nothing more can be read.
           const fromDatabase = typeof error === 'object' && error !== null && 'severity' in error;
-          if (typeof columns[coreCol] !== 'function' || fromDatabase) throw error;
+          if (typeof mapper !== 'function' || fromDatabase) throw error;
           values.push(converterFailed(error));
         }
       }
@@ -854,8 +850,14 @@ function directTimeColumns(
   });
 }
 
+const EMPTY_EXACT: Record<string, unknown> = Object.freeze({});
+
 /** Takes the helper columns of a batch query off the row and returns the times as text. */
 function takeExactTimes(row: Record<string, unknown>, directTimes: string[]): Record<string, unknown> {
+  if (directTimes.length === 0) {
+    delete row.af_row;
+    return EMPTY_EXACT;
+  }
   const exact: Record<string, unknown> = {};
   directTimes.forEach((source, i) => {
     exact[source] = row[`af_time_${i}`];
@@ -1070,7 +1072,7 @@ async function convertTablePg(
   let lastRow = '(0,0)';
   while (true) {
     const { rows: batch } = await tx.client.query<Record<string, unknown>>(
-      `SELECT *, ctid::text AS af_row${timeColumns} FROM ${qBackup} WHERE ctid > $2::tid ORDER BY ctid LIMIT $1`,
+      `SELECT *, ctid::text AS af_row${timeColumns} FROM ${qBackup} WHERE ctid > $2::tid LIMIT $1`,
       [batchSize, lastRow],
     );
     if (batch.length === 0) break;
@@ -1081,10 +1083,17 @@ async function convertTablePg(
     let paramIdx = 1;
     for (const row of batch) {
       const exact = takeExactTimes(row, directTimes);
-      const mapped = await mapRow(row, coreColumns, validated.columns, 'postgres', exact);
+      const mapped: unknown[] = [];
+      for (const coreCol of coreColumns) {
+        const mapper = validated.columns[coreCol]!;
+        let value = mapValue(row, coreCol, mapper, exact);
+        if (isThenable(value)) value = await value;
+        if (value === undefined) value = null;
+        mapped.push(toColumnValue(spec, coreCol, value));
+      }
       const placeholders = mapped.map(() => `$${paramIdx++}`);
       valueTuples.push(`(${placeholders.join(', ')})`);
-      params.push(...mapped.map((value, i) => toColumnValue(spec, coreColumns[i]!, value)));
+      params.push(...mapped);
     }
 
     await tx.client.query(
@@ -1194,24 +1203,55 @@ function checkValuesSqlite(
   const meta = sqlite.prepare(`PRAGMA table_info(${qTable})`).all() as Array<{ name: string; pk: number }>;
   const primaryKey = meta.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
   const collector = collectMisfits('sqlite', spec, table, coreColumns, columns, primaryKey, new Map());
-  const select = sqlite.prepare(
-    `SELECT CAST(rowid AS text) AS af_row, * FROM ${qTable} ORDER BY rowid LIMIT ? OFFSET ?`,
+  const selectFirst = sqlite.prepare(
+    `SELECT rowid AS af_rowid, * FROM ${qTable} ORDER BY rowid LIMIT ?`,
+  );
+  const selectAfter = sqlite.prepare(
+    `SELECT rowid AS af_rowid, * FROM ${qTable} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
   );
 
-  for (let offset = 0; ; offset += batchSize) {
-    const batch = select.all(batchSize, offset) as Array<Record<string, unknown>>;
+  let lastRowid: number | bigint | undefined;
+  while (true) {
+    const batch = (lastRowid === undefined
+      ? selectFirst.all(batchSize)
+      : selectAfter.all(lastRowid, batchSize)) as Array<Record<string, unknown>>;
     if (batch.length === 0) break;
     for (const row of batch) {
-      const position = `rowid=${String(row.af_row)}`;
-      delete row.af_row;
-      const values = coreColumns.map((coreCol): CheckedValue => {
-        try {
-          return { value: mapRowSqlite(row, [coreCol], columns)[0] };
-        } catch (error) {
-          if (error instanceof AsyncConverterError || typeof columns[coreCol] !== 'function') throw error;
-          return converterFailed(error);
+      const position = `rowid=${String(row.af_rowid)}`;
+      lastRowid = row.af_rowid as number | bigint;
+      delete row.af_rowid;
+      const values: CheckedValue[] = [];
+      for (const coreCol of coreColumns) {
+        const mapper = columns[coreCol]!;
+        if (typeof mapper === 'string') {
+          let value = row[mapper];
+          if (value === undefined) value = null;
+          if (value instanceof Date) {
+            value = value.getTime();
+          } else if (typeof value === 'boolean') {
+            value = value ? 1 : 0;
+          }
+          values.push({ value });
+          continue;
         }
-      });
+        try {
+          let value = mapper(row);
+          if (isThenable(value)) {
+            Promise.resolve(value).catch(() => {});
+            throw new AsyncConverterError(coreCol);
+          }
+          if (value === undefined) value = null;
+          if (value instanceof Date) {
+            value = value.getTime();
+          } else if (typeof value === 'boolean') {
+            value = value ? 1 : 0;
+          }
+          values.push({ value });
+        } catch (error) {
+          if (error instanceof AsyncConverterError || typeof mapper !== 'function') throw error;
+          values.push(converterFailed(error));
+        }
+      }
       checkRow(collector, row, position, values);
     }
   }
@@ -1343,11 +1383,15 @@ function convertTableSqlite(
       const quotedCols = coreColumns.map(quoteIdent).join(', ');
       const singlePlaceholders = `(${coreColumns.map(() => '?').join(', ')})`;
       const maxRowsPerInsert = Math.max(1, Math.floor(900 / coreColumns.length));
-      const selectBatch = sqlite.prepare(`SELECT * FROM ${qBackup} ORDER BY rowid LIMIT ? OFFSET ?`);
+      const selectFirst = sqlite.prepare(`SELECT rowid AS af_rowid, * FROM ${qBackup} ORDER BY rowid LIMIT ?`);
+      const selectAfter = sqlite.prepare(`SELECT rowid AS af_rowid, * FROM ${qBackup} WHERE rowid > ? ORDER BY rowid LIMIT ?`);
+      const inserts = new Map<number, { run: (...params: unknown[]) => unknown }>();
 
-      let offset = 0;
+      let lastRowid: number | bigint | undefined;
       while (true) {
-        const batch = selectBatch.all(batchSize, offset) as Array<Record<string, unknown>>;
+        const batch = (lastRowid === undefined
+          ? selectFirst.all(batchSize)
+          : selectAfter.all(lastRowid, batchSize)) as Array<Record<string, unknown>>;
         if (batch.length === 0) break;
 
         for (let i = 0; i < batch.length; i += maxRowsPerInsert) {
@@ -1355,14 +1399,21 @@ function convertTableSqlite(
           const params: unknown[] = [];
           const tuples: string[] = [];
           for (const row of chunk) {
+            lastRowid = row.af_rowid as number | bigint;
+            delete row.af_rowid;
             const mapped = mapRowSqlite(row, coreColumns, validated.columns);
-            params.push(...mapped.map((value, i) => toColumnValue(spec, coreColumns[i]!, value)));
+            params.push(...mapped.map((value, col) => toColumnValue(spec, coreColumns[col]!, value)));
             tuples.push(singlePlaceholders);
           }
-          sqlite.prepare(`INSERT INTO ${qTable} (${quotedCols}) VALUES ${tuples.join(', ')}`).run(...params);
+          let insert = inserts.get(chunk.length);
+          if (!insert) {
+            insert = sqlite.prepare(
+              `INSERT INTO ${qTable} (${quotedCols}) VALUES ${tuples.join(', ')}`,
+            ) as unknown as { run: (...args: unknown[]) => unknown };
+            inserts.set(chunk.length, insert);
+          }
+          insert.run(...params);
         }
-
-        offset += batch.length;
       }
 
       const actualRow = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${qTable}`).get() as { count: number };

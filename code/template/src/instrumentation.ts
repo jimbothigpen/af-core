@@ -25,5 +25,7 @@ export async function register(): Promise<void> {
     resolveSessionSecret();
   }
   const { runBoot } = await import('./lib/boot');
-  await runBoot();
+  // Keep serving `/api/health` while migrations (and any table conversion) run.
+  // `/api/ready` stays 503 until `runBoot` records success.
+  void runBoot();
 }
