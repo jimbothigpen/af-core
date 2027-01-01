@@ -216,6 +216,10 @@ When the Node service is in a subfolder of a mixed-language repository (for exam
 npx af-verify --repo-root . web
 ```
 
+A mixed-language service gets the Node rules for its Node component and the applicable rules for its non-Node component. A Dockerfile at a repository root without `package.json` (for example a Go or Rust build) is judged as that component's image: its `FROM` images, `USER`, `EXPOSE` port and `HEALTHCHECK` need not match the Node template, while the three OCI labels are still required. A Node stage in it still uses the template's Node image. A Dockerfile of the Node service in the code root keeps every Node rule, including `FROM`, `USER node`, `EXPOSE 3000` and `HEALTHCHECK` on `/api/health`.
+
+A `.github/workflows/ci.yml` at a repository root without `package.json` must exist but may differ from the template, which runs `npm` at a root that has no `package.json`; it can run the non-Node component's checks and the Node checks in the code root. A Node repository root (with `package.json`) still requires the template's `ci.yml` unchanged. `af-verify` reports no exception entry for either case.
+
 | Check | Since 0.4.27 | What fails |
 | --- | --- | --- |
 | `agent-surfaces` | new, runs by default | a service with a web interface on core that does not serve one of the addresses in step 5 with core's handlers. See the [service standard](./service-standard.md#agents-and-protocol-addresses). |

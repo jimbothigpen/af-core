@@ -61,6 +61,62 @@ function mixed(): { root: string; web: string } {
   put(root, 'main.go', 'package main\n\nfunc main() {}\n');
   return { root, web };
 }
+/** A mixed-language repository whose root is a non-Node component with its own image and CI. */
+function nonNodeComponent(): { root: string; web: string } {
+  const { root, web } = mixed();
+  renameSync(join(web, 'Dockerfile'), join(root, 'Dockerfile'));
+  put(root, 'Dockerfile', [
+    '# syntax=docker/dockerfile:1.7',
+    'FROM golang:1.24-bookworm AS build',
+    'WORKDIR /src',
+    'COPY . .',
+    'RUN go build -o /out/scheduler ./cmd/scheduler',
+    '',
+    'FROM gcr.io/distroless/static-debian12:nonroot',
+    'COPY --from=build /out/scheduler /scheduler',
+    'LABEL org.opencontainers.image.version="$BUILD_VERSION" \\',
+    '      org.opencontainers.image.revision="$GIT_COMMIT" \\',
+    '      org.opencontainers.image.source="$SOURCE_URL"',
+    'EXPOSE 8080',
+    'ENTRYPOINT ["/scheduler"]',
+    '',
+  ].join('\n'));
+  put(root, '.github/workflows/ci.yml', [
+    'name: ci',
+    'on:',
+    '  push:',
+    "    branches: [main, 'batch/**']",
+    '  pull_request:',
+    'jobs:',
+    '  check:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: actions/checkout@v4',
+    '      - uses: actions/setup-go@v5',
+    '        with:',
+    "          go-version: '1.24'",
+    '      - run: go test ./...',
+    '      - uses: actions/setup-node@v4',
+    '        with:',
+    '          node-version: 26.14.0',
+    '          cache: npm',
+    '          cache-dependency-path: web/package-lock.json',
+    '      - run: npm ci',
+    '        working-directory: web',
+    '      - run: npm run lint',
+    '        working-directory: web',
+    '      - run: npm run typecheck',
+    '        working-directory: web',
+    '      - run: npm run build',
+    '        working-directory: web',
+    '      - run: npm test',
+    '        working-directory: web',
+    '      - run: npm run verify',
+    '        working-directory: web',
+    '',
+  ].join('\n'));
+  return { root, web };
+}
 const found = (report: RepoReport): string[] => report.findings.map((f) => `${f.rule} ${f.file}`);
 
 it('the template passes', () => {
@@ -378,10 +434,22 @@ describe('mixed-language repository', () => {
     expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['1 CHANGELOG.md']);
   });
 
-  it('checks the template CI at the repository root', () => {
+  it('judges a non-Node component at the repository root by what applies to it', () => {
+    const { root, web } = nonNodeComponent();
+    expect(checkRepo(web, { repoRoot: root })).toEqual({ findings: [], excepted: [], errors: [] });
+  });
+
+  it('allows an adapted CI workflow when the repository root is not a Node service', () => {
     const { root, web } = mixed();
     edit(root, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
-    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['11 .github/workflows/ci.yml']);
+    expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
+  });
+
+  it('still rejects a wrong image of the Node service in the code root', () => {
+    const { root, web } = mixed();
+    edit(web, 'Dockerfile', /FROM node:\S+/, 'FROM node:22-slim');
+    edit(web, 'Dockerfile', 'EXPOSE 3000', 'EXPOSE 8080');
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['4 Dockerfile', '4 Dockerfile']);
   });
 
   it('ignores a package.json at the repository root and reads the app manifest', () => {
