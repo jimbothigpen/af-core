@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDbClient, isoTextToTimestamp, withTransaction } from '../../src/db/index.js';
+import { convertTable, createDbClient, isoTextToTimestamp, withTransaction } from '../../src/db/index.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
 
 const testDbUrl = getTestDatabaseUrl();
@@ -141,7 +141,7 @@ batchSize: 50,
 columns: {
 id: 'id',
 action: 'what',
-created_at: async (row) => {
+created_at: async (row: Record<string, unknown>) => {
 calls++;
 if (calls === pgKillAt) {
 await tx.client.query('SELECT pg_terminate_backend(pg_backend_pid())');

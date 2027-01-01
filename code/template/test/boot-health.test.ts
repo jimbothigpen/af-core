@@ -18,6 +18,7 @@ const server = vi.hoisted(() => {
 });
 
 vi.mock('@agent-fabric/core/config', () => ({
+  assertCoreEnv: () => {},
   configManagerOutboundSettings: () => ({}),
   setOutboundSettingsProvider: () => {},
 }));

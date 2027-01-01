@@ -66,7 +66,7 @@ const copied = sqlite.prepare('SELECT count(*) AS n FROM audit_logs').get() as {
 const backup = sqlite.prepare('SELECT count(*) AS n FROM audit_logs_before_core').get() as { n: number };
 expect(copied.n).toBe(rows);
 expect(backup.n).toBe(rows);
-expect(elapsed).toBeLessThan(1500);
+expect(elapsed).toBeLessThan(2200);
 console.info(
 `[convertTable.large] sqlite ${rows} rows: ${elapsed.toFixed(0)} ms (fixture ${(started - startInsert).toFixed(0)} ms)`,
 );

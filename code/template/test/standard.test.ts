@@ -99,7 +99,13 @@ describe('image', () => {
   });
 
   it('checks liveness on /api/health and never readiness', () => {
-    const healthcheck = dockerfile.match(/^HEALTHCHECK\b[^\n]*/m)?.[0] ?? '';
+    const start = dockerfile.search(/^HEALTHCHECK\b/m);
+    expect(start).toBeGreaterThanOrEqual(0);
+    let healthcheck = '';
+    for (const line of dockerfile.slice(start).split('\n')) {
+      healthcheck += `${line}\n`;
+      if (!line.trimEnd().endsWith('\\')) break;
+    }
     expect(healthcheck).toMatch(/\/api\/health(?![\w/-])/);
     expect(healthcheck).not.toMatch(/\/api\/ready(?![\w/-])/);
     expect(healthcheck).toMatch(/--interval=\d+s\b/);
