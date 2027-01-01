@@ -194,4 +194,5 @@ export type {
   ChatToolDefinition,
   McpToolClient,
   TokenUsage,
-} from './types.js';
+} from './types.js';export { piiGuardFromRoles } from './piiRun.js';
+export type { AgentModelRoles, AgentPiiGuard } from './piiRun.js';

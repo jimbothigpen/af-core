@@ -5,9 +5,9 @@
  * A service declares its tools and knowledge; the rest is wired here.
  */
 
+import type { AgentModelRoles } from './piiRun.js';
 import type { A2aHandler } from '../a2a/types.js';
 import { createOpenAiClient, OpenAiChatModel } from '../ai/client.js';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { defineModelRoles, type StandardModelRoleKey } from '../ai/standardRoles.js';
 import { normalizeTenantId, type Actor } from '../auth/actor.js';
 import type { AuditEntryInput, AuditStore } from '../auth/audit.js';
@@ -74,7 +74,7 @@ export interface ServiceAgentsOptions {
    * is reached with `OPENAI_BASE_URL` / `OPENAI_API_KEY`; a saved target that
    * names a provider is skipped.
    */
-  modelRoles?: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles?: AgentModelRoles;
   env?: NodeJS.ProcessEnv;
   /**
    * Public base URL named in the A2A agent card. Defaults to `PUBLIC_URL`, else
@@ -130,6 +130,7 @@ function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) 
   });
   return {
     load: () => saved.load(),
+    getSlot: (role: string) => roles.getSlot(role as StandardModelRoleKey),
     resolveRole: (role: string) =>
       roles.resolveRole(role as StandardModelRoleKey, {
         createModel: (target) =>

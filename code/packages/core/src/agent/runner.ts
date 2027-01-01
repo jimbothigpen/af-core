@@ -32,6 +32,7 @@ import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
 import { applyOutputBudget } from '../mcp/budget.js';
 import { errorMessage } from '../ops/error-message.js';
 import { createLogger, redactSensitiveFields } from '../ops/logger.js';
+import { createPiiRun } from './piiRun.js';
 import { resolvePublicAgentError, toSseResponse, type ToSseResponseOptions } from './sse.js';
 import type {
   AgentAuditSummary,
@@ -514,6 +515,8 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       throw signal.reason ?? new Error('aborted');
     }
     model = await raceAbort(Promise.resolve(config.resolveModel(config.modelRole)), signal);
+    const guard = typeof config.piiGuard === 'function' ? config.piiGuard() : config.piiGuard;
+    const pii = guard ? createPiiRun(guard, signal, buildSystemPrompt(config)) : undefined;
 
     const performTurn = async (request: ChatRequest): Promise<ChatCompletionResult> => {
       let attempt = 0;
@@ -556,7 +559,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       await emit({ type: 'status', status: 'thinking' });
       if (signal.aborted) throw signal.reason ?? new Error('aborted');
       const request: ChatRequest = {
-        messages: [...messages],
+        messages: pii ? await raceAbort(pii.mask(messages), signal) : [...messages],
         ...(tools.toolDefs.length > 0 ? { tools: tools.toolDefs, toolChoice: 'auto' as const } : {}),
         ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
         ...(config.maxOutputTokens !== undefined ? { maxTokens: config.maxOutputTokens } : {}),
@@ -564,7 +567,8 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       };
 
       const turnStarted = now();
-      const completion = await performTurn(request);
+      const answer = await performTurn(request);
+      const completion = pii ? pii.restore(answer) : answer;
       if (completion.usage) {
         totalUsage = addUsage(totalUsage, completion.usage);
       }
@@ -579,6 +583,7 @@ async function execute(context: ExecuteContext): Promise<AgentRunResult> {
       } else if (completion.content) {
         messages.push({ role: 'assistant', content: completion.content });
       }
+      if (pii && (completion.toolCalls.length > 0 || completion.content)) pii.remember(messages.at(-1)!, answer);
 
       steps.push({
         step,

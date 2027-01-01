@@ -5,6 +5,7 @@
  * orchestration is intentionally out of scope and belongs to `af-orch`.
  */
 
+import type { AgentPiiGuard } from './piiRun.js';
 import type { z } from 'zod';
 import type { ErrorLogger } from '../ops/errors.js';
 import type {
@@ -276,6 +277,13 @@ export interface AgentRunnerConfig {
   actor?: Partial<AgentToolActor>;
   /** Maps a role to a `ChatModel` (typically a `FallbackLLM`). */
   resolveModel: AgentModelResolver;
+  /**
+   * Guard of the role `pii_guard` (see `piiGuardFromRoles`), asked at the start of
+   * each run. The model then sees placeholders for personal data; tool arguments,
+   * the reply and the run result hold the real values. The mapping lives for the
+   * one run only.
+   */
+  piiGuard?: AgentPiiGuard | (() => AgentPiiGuard | undefined);
   /** Base system prompt. */
   systemPrompt?: string;
   /** SEP-2640 skills injected into the system prompt. */

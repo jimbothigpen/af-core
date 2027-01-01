@@ -8,9 +8,9 @@
  * pending action that the same actor confirms explicitly.
  */
 
+import { piiGuardFromRoles, type AgentModelRoles } from './piiRun.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { rightVerbs, serviceRightCovers, type RightVerb } from '../contract/rights.js';
 import { createLogger, type Logger } from '../ops/logger.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
@@ -152,7 +152,7 @@ export interface DataAgentOptions {
   /** The signed-in person the agent works for. */
   actor: DataAgentActor;
   /** Maps a model role to a `ChatModel` (same as the settings agent). */
-  modelRoles: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles: AgentModelRoles;
   /** Model role key; defaults to `DATA_AGENT_DEFINITION.modelRole`. */
   modelRole?: string;
   additionalInstructions?: string;
@@ -349,6 +349,7 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
       options.additionalInstructions,
     ),
     tools: offered,
+    piiGuard: () => piiGuardFromRoles(options.modelRoles),
     actor,
     ...(options.knowledge ? { skills: options.knowledge } : {}),
     maxSteps: options.maxSteps ?? 8,

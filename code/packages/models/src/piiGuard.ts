@@ -1,4 +1,10 @@
 import {
+  parsePiiGuardReply,
+  PII_GUARD_SYSTEM_PROMPT,
+  piiRestoreMapping,
+  PiiUnavailableError,
+} from '@agent-fabric/core/ai';
+import {
   createHttpStatusError,
   ModelSlotRunner,
   resolveSlotRunner,
@@ -10,17 +16,23 @@ export interface PiiScrubResult {
   redacted: boolean;
   entityTypes: string[];
   degraded: boolean;
+  /**
+   * Placeholder to real value, for `createPiiRestorer` of `@agent-fabric/core/ai`.
+   * Empty when nothing was redacted or it cannot be derived. It is not
+   * enumerable, so it does not travel with the result into a log or a store;
+   * a copy made by spreading the result does not have it.
+   */
+  readonly mapping?: Readonly<Record<string, string>>;
 }
 
-export class PiiUnavailableError extends Error {
-  constructor() {
-    super('PII guard unavailable and fail-closed mode is enabled.');
-    this.name = 'PiiUnavailableError';
-  }
-}
+export { PiiUnavailableError };
 
-const PII_SYSTEM_PROMPT =
-  'Detect and redact personally identifiable information (emails, phone numbers, SSNs, street addresses, credit cards, API keys/passwords, personal full names tied to private records) from the user text. Preserve search intent. Return ONLY valid JSON: {"redactedText":"...","hadPii":boolean,"entityTypes":["..."]}.';
+function withMapping(result: PiiScrubResult, original: string): PiiScrubResult {
+  return Object.defineProperty(result, 'mapping', {
+    value: Object.freeze(result.redacted ? piiRestoreMapping(original, result.text) : {}),
+    enumerable: false,
+  });
+}
 
 /**
  * Masks PII from outbound queries using the configured `pii_guard` role.
@@ -35,7 +47,7 @@ export async function scrubPii(
   runnerOrContext: ModelSlotRunner | ModelSlotRunnerContext,
 ): Promise<PiiScrubResult> {
   if (!text || text.trim() === '') {
-    return { text, redacted: false, entityTypes: [], degraded: false };
+    return withMapping({ text, redacted: false, entityTypes: [], degraded: false }, text);
   }
 
   const runner = resolveSlotRunner(runnerOrContext);
@@ -45,10 +57,10 @@ export async function scrubPii(
     if (slot.failOpen !== true) {
       throw new PiiUnavailableError();
     }
-    return { text, redacted: false, entityTypes: [], degraded: true };
+    return withMapping({ text, redacted: false, entityTypes: [], degraded: true }, text);
   }
   if (!slot?.enabled || slot.targets.length === 0) {
-    return { text, redacted: false, entityTypes: [], degraded: false };
+    return withMapping({ text, redacted: false, entityTypes: [], degraded: false }, text);
   }
 
   const ordered = await runner.orderedCandidates(
@@ -72,7 +84,7 @@ export async function scrubPii(
           temperature: 0,
           response_format: { type: 'json_object' },
           messages: [
-            { role: 'system', content: PII_SYSTEM_PROMPT },
+            { role: 'system', content: PII_GUARD_SYSTEM_PROMPT },
             { role: 'user', content: text },
           ],
         }),
@@ -84,55 +96,8 @@ export async function scrubPii(
       }
 
       const payload = (await res.json()) as any;
-      const rawContent = payload?.choices?.[0]?.message?.content;
-      if (typeof rawContent !== 'string' || rawContent.trim() === '') {
-        throw new Error('Empty PII guard response');
-      }
-
-      const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-      const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawContent) as {
-        redactedText?: unknown;
-        hadPii?: unknown;
-        entityTypes?: unknown;
-      };
-
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Invalid PII guard response: expected JSON object');
-      }
-
-      if (typeof parsed.hadPii !== 'boolean') {
-        throw new Error('Invalid PII guard response: missing boolean hadPii');
-      }
-
-      if (parsed.hadPii) {
-        if (
-          typeof parsed.redactedText !== 'string' ||
-          parsed.redactedText.trim().length === 0
-        ) {
-          throw new Error(
-            'Invalid PII guard response: hadPii is true without non-empty redactedText',
-          );
-        }
-        if (parsed.redactedText.trim() === text.trim()) {
-          throw new Error(
-            'Invalid PII guard response: hadPii is true with unchanged redactedText',
-          );
-        }
-      }
-
-      const redactedText = parsed.hadPii
-        ? (parsed.redactedText as string).trim()
-        : typeof parsed.redactedText === 'string' && parsed.redactedText.trim()
-          ? parsed.redactedText.trim()
-          : text;
-      const entityTypes = Array.isArray(parsed.entityTypes)
-        ? parsed.entityTypes.map(String)
-        : [];
-
       return {
-        text: redactedText,
-        redacted: parsed.hadPii,
-        entityTypes,
+        ...parsePiiGuardReply(payload?.choices?.[0]?.message?.content, text),
         degraded: false,
       };
     },
@@ -145,12 +110,12 @@ export async function scrubPii(
   );
 
   if (result) {
-    return result;
+    return withMapping(result, text);
   }
 
   if (slot.failOpen !== true) {
     throw new PiiUnavailableError();
   }
 
-  return { text, redacted: false, entityTypes: [], degraded: true };
+  return withMapping({ text, redacted: false, entityTypes: [], degraded: true }, text);
 }
