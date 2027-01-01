@@ -1417,3 +1417,32 @@ describe('sessions: core session store and own revocation', () => {
     expect(excepted.item.state).toBe('excepted');
   });
 });
+
+describe('the Assistant with saved MCP servers', () => {
+  const picked = catalogue.filter((item) => item.id === 'mcp-client');
+  const mcpClient = (code: string): AlignmentReport =>
+    checkAlignment(service({ 'src/assistant.ts': code }), picked);
+  const registry = `import { createMcpServerRegistry } from '@agent-fabric/core/mcp';
+    const servers = createMcpServerRegistry(db);`;
+
+  it('uses mcp-client when the registry is passed to it', () => {
+    for (const mount of [
+      `import { createAssistantRoutes } from '@agent-fabric/core/agent';
+       createAssistantRoutes({ db, mcpServers: servers });`,
+      `import { createAssistantHandlers as handlers } from '@agent-fabric/core/agent';
+       const mcpServers = servers; handlers({ db, mcpServers });`,
+      `import { createAssistantEntryRoutes } from '@agent-fabric/core/agent';
+       const settings = { db, mcpServers: servers }; createAssistantEntryRoutes({ settings, data });`,
+    ]) {
+      expect(state(mcpClient(`${registry}\n${mount}`), 'mcp-client')).toBe('used');
+    }
+  });
+
+  it('does not when the Assistant gets no registry, or the registry is only saved to', () => {
+    const without = `import { createAssistantRoutes } from '@agent-fabric/core/agent';\ncreateAssistantRoutes({ db });`;
+    const routes = `import { createMcpServerRoutes } from '@agent-fabric/core/mcp';
+      export const all = { mcpServers: createMcpServerRoutes({ store: servers }) };`;
+    expect(state(mcpClient(`${registry}\n${without}`), 'mcp-client')).toBe('unanswered');
+    expect(state(mcpClient(`${registry}\n${routes}`), 'mcp-client')).toBe('unanswered');
+  });
+});
