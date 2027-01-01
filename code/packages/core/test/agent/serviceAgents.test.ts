@@ -1,7 +1,10 @@
 /** One call mounts the Assistant and the agent routes of a service. */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createServiceAgents, parseSse, type AgentTool, type ServiceAgentsOptions } from '../../src/agent/index.js';
 import { createActor, type Actor } from '../../src/auth/index.js';
@@ -32,7 +35,13 @@ describe('createServiceAgents', () => {
   /** What the model answers instead: an HTTP status, or no answer at all. */
   let failure: (request: ModelRequest) => number | 'hang' | undefined;
 
+  /** Text the model writes before each tool call, and whether it reports its usage. */
+  let preamble: string | null;
+  let reportsUsage: boolean;
+
   beforeEach(async () => {
+    preamble = null;
+    reportsUsage = true;
     db = await createDbClient({ backend: 'sqlite', sqlitePath: ':memory:', env: {} });
     await runAdvisoryMigrations(db);
     manager = new ConfigManager({ store: createDbConfigStore(db), schema, env: {} });
@@ -71,7 +80,7 @@ describe('createServiceAgents', () => {
                 finish_reason: call ? 'tool_calls' : 'stop',
                 message: {
                   role: 'assistant',
-                  content: call ? null : 'Done.',
+                  content: call ? preamble : 'Done.',
                   ...(call
                     ? {
                         tool_calls: [
@@ -86,7 +95,7 @@ describe('createServiceAgents', () => {
                 },
               },
             ],
-            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            ...(reportsUsage ? { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } } : {}),
           }),
         );
       });
@@ -529,6 +538,91 @@ describe('createServiceAgents', () => {
       );
       expect(await response.text()).toMatch(/\/api\/assistant\/proposals\/[0-9a-f-]{36}\/apply/);
       expect(manager.get('search.limit')).toBe('20');
+    });
+
+    const cardVersion = async (extra: Partial<ServiceAgentsOptions> = {}) => {
+      const response = await createServiceAgents(options(extra)).agentCard(
+        send('/.well-known/agent-card.json', null, undefined, 'GET'),
+      );
+      return ((await response.json()) as { version: string }).version;
+    };
+
+    it('names the version of the option in the agent card', async () => {
+      env.SERVICE_VERSION = '2.3.4';
+      expect(await cardVersion({ version: '9.8.7' })).toBe('9.8.7');
+    });
+
+    it("else names the service's own version, else 1.0.0", async () => {
+      expect(await cardVersion({ env: { ...env, SERVICE_VERSION: '2.3.4' } })).toBe('2.3.4');
+      const dir = await mkdtemp(join(tmpdir(), 'card-'));
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+      try {
+        expect(await cardVersion()).toBe('1.0.0');
+        await writeFile(join(dir, 'package.json'), JSON.stringify({ version: '4.5.6' }));
+        expect(await cardVersion()).toBe('4.5.6');
+      } finally {
+        cwd.mockRestore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    const usageOf = async (chatCompletions: (request: Request) => Promise<Response>) => {
+      const response = await chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Read page p1')));
+      expect(response.status).toBe(200);
+      return ((await response.json()) as {
+        usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+      }).usage;
+    };
+    const readPage = () => {
+      calls = [{ name: 'read_page', args: { id: 'p1' } }];
+      return createServiceAgents(options({ tools: [tool('read_page', 'wiki:data:read')] }));
+    };
+
+    it("reports the model's usage summed over the turn's model calls", async () => {
+      const { chatCompletions } = readPage();
+      expect(await usageOf(chatCompletions)).toEqual({ prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 });
+      expect(requests).toHaveLength(2);
+    });
+
+    it('estimates over everything sent to and received from a model that reports no usage', async () => {
+      reportsUsage = false;
+      preamble = 'x'.repeat(400);
+      const { chatCompletions } = readPage();
+      const usage = await usageOf(chatCompletions);
+      const sent = requests.flatMap((request) => request.messages)
+        .reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : 0), 0);
+      expect(usage.prompt_tokens).toBeGreaterThanOrEqual(Math.ceil(sent / 4));
+      expect(usage.completion_tokens).toBeGreaterThan(100);
+      expect(usage.total_tokens).toBe(usage.prompt_tokens + usage.completion_tokens);
+    });
+
+    it('separates the text before and after a tool call with a blank line, on every address', async () => {
+      preamble = 'Reading it for you.';
+      const whole = 'Reading it for you.\n\nDone.';
+      const served = readPage();
+
+      const plain = await served.chatCompletions(send('/api/v1/chat/completions', 'user', chatBody('Read page p1')));
+      expect(await plain.json()).toMatchObject({ choices: [{ message: { content: whole } }] });
+
+      const streamed = await served.chatCompletions(
+        send('/api/v1/chat/completions', 'user', chatBody('Read page p1', true)),
+      );
+      expect(dataOf(await streamed.text()).filter((data) => data !== '[DONE]')
+        .map((data) => (JSON.parse(data) as { choices: Array<{ delta: { content?: string } }> }).choices[0]!.delta.content ?? '')
+        .join('')).toBe(whole);
+
+      const run = await served.agui(send('/api/ag-ui', 'user', runBody('Read page p1')));
+      expect(dataOf(await run.text()).map((data) => (JSON.parse(data) as { delta?: string }).delta ?? '').join(''))
+        .toBe(whole);
+
+      const chat = await events(await served.assistant(send('/api/assistant/chat', 'user', { input: 'Read page p1' })));
+      expect(chat.filter((event) => event.type === 'text_delta').map((event) => event.text).join('')).toBe(whole);
+
+      calls = [{ name: 'list_settings', args: {} }];
+      const settings = await events(
+        await served.assistant(send('/api/assistant/chat', 'admin', { input: 'Show the settings' })),
+      );
+      expect(settings.filter((event) => event.type === 'text_delta').map((event) => event.text).join('')).toBe(whole);
     });
 
     it('serves the agent card without tool names', async () => {
