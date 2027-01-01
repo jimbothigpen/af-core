@@ -4,7 +4,7 @@
 
 ### Removed
 
-- **Breaking** (`@agent-fabric/core` 0.4.27): local API keys revoked or expired more than 7 days ago are deleted automatically and permanently, including ones that are already that old at upgrade. A process that calls `createDbApiKeyStore` purges a minute later and then hourly; `purgeDeadApiKeys(client)` runs it at once. Each deletion writes an `api_key.purge` audit entry (key id, name, owner) in the same transaction; without it the key is kept. Rows with an `af_live_` prefix are never purged. New audit entries whose actor is a key id carry `detail.keyHolder` (name, owner). Existing audit rows are not changed, and refresh tokens are not affected.
+- **Breaking** (`@agent-fabric/core` 0.4.27): local API keys revoked or expired more than 7 days ago are deleted automatically and permanently, including ones that are already that old at upgrade. A process that calls `createDbApiKeyStore` purges a minute later and then hourly; `purgeDeadApiKeys(client)` runs it at once. Each deletion writes an `api_key.purge` audit entry (key id, name, owner) in the same transaction; without it the key is kept. Rows with an `af_live_` prefix are never purged. New audit entries whose actor is a key id carry `detail.keyHolder` (name, owner). Existing audit rows are not changed, and refresh tokens are not affected. A service with a foreign key to `api_keys`: with `ON DELETE CASCADE` its rows are deleted at the purge; with a restricting key the API key row is kept.
 
 ### Added
 
@@ -38,6 +38,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): guarded fetch frames `DELETE` and `OPTIONS` request bodies (`Transfer-Encoding: chunked` without a `Content-Length`). Remove any workaround for this.
 - (`@agent-fabric/core`): `createDbInfraStore.save()` refuses with a clear error when `bootstrap.json` exists, cannot be read or decrypted, and the section being saved has no database value yet, logging the cause without secrets.
 - **Non-breaking** (`@agent-fabric/core` 0.4.27): that refusal also holds while other reads run (such as a health check), and `/api/infra-settings` answers it with `400 invalid_request` naming the cause (for example invalid JSON or a missing `APP_ENCRYPTION_KEY`) instead of `503`.
 - Template and verify require `playwright-core` exactly `1.60.0` to match shared Chromium browsers. The supplied check rejects another declared or installed version.

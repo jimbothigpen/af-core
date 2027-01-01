@@ -30,6 +30,8 @@ function requestOnce(target: ResolvedTarget, source: Request, signal: AbortSigna
     const headers = new Headers(source.headers);
     headers.delete('host');
     if (!headers.has('accept-encoding')) headers.set('accept-encoding', 'gzip, deflate, br');
+    // Node frames no body by default for DELETE and OPTIONS: the server would read none of it.
+    if (source.body && !headers.has('content-length')) headers.set('transfer-encoding', 'chunked');
     const request = transport.request({
       protocol: target.url.protocol,
       hostname: target.url.hostname.replace(/^\[|\]$/g, ''),
