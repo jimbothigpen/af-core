@@ -388,6 +388,30 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(deleted).toEqual([]);
     });
 
+    it('records the redacted tool arguments in the audit entry of a confirmed delete', async () => {
+      const args = { id: 'p1', host: '192.0.2.10', apiKey: 'not-a-real-key' };
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Waiting for your confirmation.' }
+          : {
+              tool_calls: [
+                { id: 'c1', type: 'function', function: { name: 'delete_page', arguments: JSON.stringify(args) } },
+              ],
+            },
+      );
+      closers.push(server.close);
+      const inputSchema = z.object({ id: z.string(), host: z.string(), apiKey: z.string() });
+      const { route } = setup(server.baseUrl, [{ ...deletePageTool([]), inputSchema }]);
+      const events = await readSseEvents(await route(post('/chat', 'alice', { input: 'Delete page p1' })));
+      const id = String(events.find((event) => event.type === 'pending_action')!.id);
+
+      expect((await route(post(`/actions/${id}/confirm`, 'alice'))).status).toBe(200);
+
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.detail).toMatchObject({ args: { id: 'p1', host: '192.0.2.10', apiKey: '[REDACTED]' } });
+      expect(JSON.stringify(audit)).not.toContain('not-a-real-key');
+    });
+
     it('refuses an expired pending action after 15 minutes', async () => {
       let currentMs = 1_700_000_000_000;
       const server = await deleteServer();
