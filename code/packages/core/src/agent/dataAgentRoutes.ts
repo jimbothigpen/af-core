@@ -10,7 +10,7 @@
  * Confirm and reject write an audit row.
  */
 
-import type { AgentModelRoles } from './piiRun.js';
+import { assertModelRoles, type AgentRoutesModelRoles } from './piiRun.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
@@ -45,7 +45,7 @@ import {
   type DataAgentConfirmedAction,
 } from './dataAgent.js';
 import { NoModelForRoleError } from './settingsAgent.js';
-import { rankKnowledgeEntries } from './knowledgeRerank.js';
+import { rankKnowledgeEntries, withOneGuardAnswer } from './knowledgeRerank.js';
 import { paragraphsAroundTools } from './paragraphs.js';
 import { toToolActor } from './runner.js';
 import { createSseResponse, resolvePublicAgentError } from './sse.js';
@@ -68,7 +68,7 @@ export interface DataAgentRoutesOptions {
   db: DbClient;
   service: string;
   tools: readonly AgentTool[];
-  modelRoles: AgentModelRoles;
+  modelRoles: AgentRoutesModelRoles;
   authorize: DataAgentAuthorize;
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
   modelRole?: string;
@@ -385,9 +385,10 @@ export async function handleDataAgentChat(
     await options.beforeModelCall?.(actor);
 
     const modelRole = options.modelRole ?? DATA_AGENT_DEFINITION.modelRole;
+    const modelRoles = withOneGuardAnswer(options.modelRoles);
     const knowledge =
-      options.knowledge && options.knowledge.length >= 2 && options.modelRoles.resolveRole(modelRole)
-        ? await rankKnowledgeEntries(options.knowledge, safeInput, options.modelRoles, request.signal)
+      options.knowledge && options.knowledge.length >= 2 && modelRoles.resolveRole(modelRole)
+        ? await rankKnowledgeEntries(options.knowledge, safeInput, modelRoles, request.signal, history)
         : options.knowledge;
 
     const agent = createDataAgent({
@@ -395,7 +396,7 @@ export async function handleDataAgentChat(
       tools: options.tools,
       ...(knowledge ? { knowledge } : {}),
       actor: toDataAgentActor(actor, tenantId),
-      modelRoles: options.modelRoles,
+      modelRoles,
       ...(options.modelRole ? { modelRole: options.modelRole } : {}),
       ...(additionalInstructions ? { additionalInstructions } : {}),
       tenantId,
@@ -697,6 +698,7 @@ async function handleReject(request: Request, id: string, options: DataAgentRout
 }
 
 export function createDataAgentHandlers(options: DataAgentRoutesOptions): DataAgentHandlers {
+  assertModelRoles('createDataAgentHandlers', options.modelRoles, ['getSlot', 'resolveReranker']);
   return {
     chat: (request) => handleDataAgentChat(request, options),
     confirmAction: (request, id) => handleConfirm(request, id, options),

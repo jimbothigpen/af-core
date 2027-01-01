@@ -196,4 +196,4 @@ export type {
   McpToolClient,
   TokenUsage,
 } from './types.js';export { piiGuardFromRoles } from './piiRun.js';
-export type { AgentModelRoles, AgentPiiGuard } from './piiRun.js';
+export type { AgentModelRoles, AgentPiiGuard, AgentRoutesModelRoles } from './piiRun.js';

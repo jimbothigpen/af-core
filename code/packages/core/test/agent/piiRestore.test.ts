@@ -204,7 +204,7 @@ describe('agent runner with a PII guard', () => {
     expect(piiGuardFromRoles({ resolveRole: () => undefined, getSlot: () => ({ ...slot, failOpen: false }) }))
       .toEqual({ model: undefined, failOpen: false });
     // A hand-written resolver without getSlot cannot say that the role has a model of its own.
-    expect(piiGuardFromRoles({ resolveRole: () => guard })).toBeUndefined();
+    expect(() => piiGuardFromRoles({ resolveRole: () => guard } as never)).toThrow(TypeError);
   });
 });
 

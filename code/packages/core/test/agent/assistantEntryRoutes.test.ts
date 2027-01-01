@@ -94,7 +94,7 @@ describe('createAssistantEntryRoutes', () => {
     const authorize = (request: Request) => users[request.headers.get('x-user') ?? ''] ?? null;
     const shared = {
       db,
-      modelRoles: { resolveRole: () => model },
+      modelRoles: { resolveRole: () => model, getSlot: () => ({ enabled: false, targets: [], failOpen: false }), resolveReranker: () => undefined },
       authorize,
       audit: () => undefined,
       csrf: false as const,
@@ -229,7 +229,9 @@ describe('createAssistantEntryRoutes', () => {
     const shared = {
       db,
       modelRoles: {
-        resolveRole: (role: string) => (role === 'reranker' ? (rerankEndpoint as never) : model),
+        resolveRole: () => model,
+        getSlot: () => ({ enabled: false, targets: [], failOpen: false }),
+        resolveReranker: () => rerankEndpoint as never,
       },
       authorize,
       audit: () => undefined,

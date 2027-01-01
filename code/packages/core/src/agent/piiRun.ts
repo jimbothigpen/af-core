@@ -27,17 +27,38 @@ export interface AgentPiiGuard {
 }
 
 /** Model roles of an agent. `getSlot` is what says whether `pii_guard` has a model. */
-export type AgentModelRoles = Pick<RoleCatalogue<string>, 'resolveRole'> &
-  Partial<Pick<RoleCatalogue<string>, 'getSlot'>> & {
-    resolveReranker?: () => RerankEndpoint | undefined;
-  };
+export type AgentModelRoles = Pick<RoleCatalogue<string>, 'resolveRole' | 'getSlot'> & {
+  resolveReranker?: () => RerankEndpoint | undefined;
+};
+
+/**
+ * Model roles of the agent routes that rank knowledge: `resolveReranker` gives
+ * the `/rerank` model of `reranker`, or `undefined` when it has none.
+ */
+export type AgentRoutesModelRoles = AgentModelRoles & Required<Pick<AgentModelRoles, 'resolveReranker'>>;
+
+/** Throws at once for model roles with which a role of `entryPoint` would silently not be applied. */
+export function assertModelRoles(
+  entryPoint: string,
+  roles: Partial<AgentModelRoles> | undefined,
+  names: ReadonlyArray<'getSlot' | 'resolveReranker'> = ['getSlot'],
+): void {
+  for (const name of names) {
+    if (typeof roles?.[name] !== 'function') {
+      throw new TypeError(
+        `${entryPoint} option "modelRoles.${name}" is required: without it the role ` +
+          `${name === 'getSlot' ? 'pii_guard' : 'reranker'} is not applied`,
+      );
+    }
+  }
+}
 
 /**
  * The guard of the role `pii_guard`, or `undefined` when the role has no model.
- * Roles without `getSlot` give no guard.
+ * Throws a `TypeError` for roles without `getSlot`, which cannot say whether it has one.
  */
 export function piiGuardFromRoles(roles: AgentModelRoles): AgentPiiGuard | undefined {
-  if (!roles.getSlot) return undefined;
+  assertModelRoles('piiGuardFromRoles', roles);
   let slot;
   try {
     slot = roles.getSlot('pii_guard');
@@ -162,6 +183,8 @@ export function createPiiRun(guard: AgentPiiGuard, signal: AbortSignal, ownSyste
   ];
 
   return {
+    /** A text that no model reads as a message, with the values known so far hidden. */
+    hide: render,
     /** The copy of the messages that the model may see. */
     async mask(messages: readonly ChatMessage[]): Promise<ChatMessage[]> {
       const found: Array<[string, PiiSpan[]]> = [];

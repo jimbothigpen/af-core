@@ -7,10 +7,10 @@
  * without leaking provider error text.
  */
 
-import { resolveProviderConfig } from '../ai/client.js';
+import { resolveProviderConfig, type ChatMessage, type ChatModel } from '../ai/client.js';
 import { createReranker, type RerankEndpoint, type RerankItem, type RerankResult } from '../ai/reranker.js';
 import type { RoleSlotTarget } from '../ai/roleSettings.js';
-import type { AgentModelRoles } from './piiRun.js';
+import { createPiiRun, piiGuardFromRoles, type AgentRoutesModelRoles } from './piiRun.js';
 import type { AgentSkill } from './types.js';
 
 function formatSkillForRerank(skill: AgentSkill): string {
@@ -115,31 +115,77 @@ export function createGatewayRerankEndpoint(
 }
 
 /**
- * Orders `knowledge` by relevance to `query` when the `reranker` role resolves
- * to a `/rerank` endpoint. Returns `knowledge` unchanged otherwise or on failure.
+ * The same roles for one request, where the guard is asked once for each text:
+ * what it said for the reranker is what the agent run gets.
+ */
+export function withOneGuardAnswer(roles: AgentRoutesModelRoles): AgentRoutesModelRoles {
+  const answers = new Map<string, Awaited<ReturnType<ChatModel['complete']>>>();
+  return {
+    getSlot: (role) => roles.getSlot(role),
+    resolveReranker: () => roles.resolveReranker(),
+    resolveRole: (role) => {
+      const model = roles.resolveRole(role);
+      if (!model || role !== 'pii_guard') return model;
+      return {
+        model: model.model,
+        complete: async (request) => {
+          const key = JSON.stringify(request.messages);
+          const known = answers.get(key);
+          if (known) return known;
+          const answer = await model.complete(request);
+          answers.set(key, answer);
+          return answer;
+        },
+      };
+    },
+  };
+}
+
+/**
+ * What the reranker may see: the message and the entries as the model gets them.
+ * Throws when the guard fails and does not have `failOpen`.
+ */
+async function maskForRerank(
+  query: string,
+  documents: string[],
+  history: readonly ChatMessage[],
+  modelRoles: AgentRoutesModelRoles,
+  signal: AbortSignal | undefined,
+): Promise<{ query: string; documents: string[] }> {
+  const guard = piiGuardFromRoles(modelRoles);
+  if (!guard) return { query, documents };
+  const pii = createPiiRun(guard, signal ?? new AbortController().signal, undefined);
+  // The earlier turns too: a value found there is hidden in the message as well.
+  const masked = await pii.mask([...history, { role: 'user', content: query }]);
+  return { query: masked.at(-1)!.content!, documents: documents.map((document) => pii.hide(document)) };
+}
+
+/**
+ * Orders `knowledge` by relevance to `query` when the `reranker` role has a
+ * `/rerank` model. With a `pii_guard` model the reranker gets the masked texts.
+ * Returns `knowledge` unchanged otherwise or on failure, also of the guard.
  */
 export async function rankKnowledgeEntries(
   knowledge: readonly AgentSkill[] | undefined,
   query: string,
-  modelRoles: AgentModelRoles,
+  modelRoles: AgentRoutesModelRoles,
   signal?: AbortSignal,
+  history: readonly ChatMessage[] = [],
 ): Promise<readonly AgentSkill[] | undefined> {
   if (!knowledge || knowledge.length < 2 || query.trim() === '') return knowledge;
 
   let endpoint: unknown;
   try {
-    endpoint = modelRoles.resolveReranker
-      ? modelRoles.resolveReranker()
-      : modelRoles.resolveRole('reranker');
+    endpoint = modelRoles.resolveReranker();
   } catch {
     return knowledge;
   }
   if (!endpoint) return knowledge;
 
   try {
+    const sent = await maskForRerank(query, knowledge.map(formatSkillForRerank), history, modelRoles, signal);
     const result = await createReranker(endpoint as RerankEndpoint).rerank({
-      query,
-      documents: knowledge.map(formatSkillForRerank),
+      ...sent,
       skipThreshold: 1,
       ...(signal ? { signal } : {}),
     });

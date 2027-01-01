@@ -173,6 +173,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         env: opts.configured === false ? {} : { AF_WIKI_ROLE_AGENT: 'fake::fake-model' },
       });
       const modelRoles = {
+        getSlot: () => ({ enabled: false, targets: [], failOpen: false }),
+        resolveReranker: () => undefined,
         resolveRole: (role: string) =>
           roles.resolveRole(role as 'agent', {
             createModel: () => new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'fake-key' }), 'fake-model'),
@@ -734,7 +736,9 @@ for (const backend of ['sqlite', 'postgres'] as const) {
             tools: [],
             knowledge,
             modelRoles: {
-              resolveRole: (role) => (role === 'reranker' ? (rerankerValue as never) : chatModel),
+              resolveRole: () => chatModel,
+              getSlot: () => ({ enabled: false, targets: [], failOpen: false }),
+              resolveReranker: () => rerankerValue as never,
             },
             authorize: () => createActor({ subject: 'u1', roles: ['admin'] }),
             audit: () => undefined,

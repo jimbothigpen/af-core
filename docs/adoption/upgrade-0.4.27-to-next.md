@@ -80,7 +80,16 @@ The agents call the role through `createFallbackLLM`: when a model call fails or
 
 `af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback` and `reranking`. Remove an `alignment.noPlace` entry for either.
 
-When the `reranker` role has a `/rerank` model (from saved settings, `AF_<SERVICE>_ROLE_RERANKER`, or `modelRoles.resolveReranker`), the data agent ranks `knowledge` entries against the caller's message with `createReranker` before passing them to the model. A chat model on `reranker` is never called, and any failure or timeout falls back to the original order.
+When the `reranker` role has a `/rerank` model (from saved settings, `AF_<SERVICE>_ROLE_RERANKER`, or `modelRoles.resolveReranker`), the data agent ranks `knowledge` entries against the caller's message with `createReranker` before passing them to the model. A chat model on `reranker` is never called, and any failure or timeout falls back to the original order. With a model on `pii_guard`, the reranker gets the message and the entries with the same placeholders as the model; when the guard fails and the role has no `failOpen`, nothing is sent to it. As for the model, an entry is not checked by the guard itself: only values found in the conversation are replaced in it.
+
+**Breaking, if you already pass `modelRoles` to an agent of core.** Every entry point now needs the functions below and throws a `TypeError` at start without them:
+
+| Entry point | Required besides `resolveRole` |
+| --- | --- |
+| `createDataAgent`, `createSettingsAgent`, `createAssistantRoutes`, `createAssistantHandlers`, `piiGuardFromRoles` | `getSlot` |
+| `createDataAgentRoutes`, `createDataAgentHandlers`, `createAssistantEntryRoutes` (`settings.modelRoles` and `data.modelRoles`), `createServiceAgents` | `getSlot`, `resolveReranker` (`settings` needs only `getSlot`) |
+
+The data agent no longer takes a reranker from `resolveRole('reranker')`; return it from `resolveReranker`.
 
 A service with the Providers section saves such targets, so it passes `modelRoles`, an object with three functions, all required:
 
@@ -383,7 +392,7 @@ If your service relied on the error to stop unchecked text while no model is cho
 
 ## Personal data: the model sees placeholders, tools get the real values
 
-**Agents of core.** Nothing to change for `createServiceAgents`, or for the settings and data agents with roles from `defineModelRoles` / `defineRoleCatalogue`: when `pii_guard` has a model they use it. Expect one guard call for each different message and tool result of a run. The agent's own system prompt and tool definitions are not sent to the guard. If you pass your own `modelRoles` with only `resolveRole`, there is no guard; add `getSlot`.
+**Agents of core.** Nothing to change for `createServiceAgents`, or for the settings and data agents with roles from `defineModelRoles` / `defineRoleCatalogue`: when `pii_guard` has a model they use it. Expect one guard call for each different message and tool result of a run. The agent's own system prompt and tool definitions are not sent to the guard. Your own `modelRoles` needs `getSlot` (step 4).
 
 **Your own `createAgentRunner`.** Pass the guard, and stop scrubbing inside your `ChatModel`:
 

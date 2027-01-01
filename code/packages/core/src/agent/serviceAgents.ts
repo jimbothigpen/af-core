@@ -5,7 +5,7 @@
  * A service declares its tools and knowledge; the rest is wired here.
  */
 
-import type { AgentModelRoles } from './piiRun.js';
+import { assertModelRoles, type AgentRoutesModelRoles } from './piiRun.js';
 import type { A2aHandler } from '../a2a/types.js';
 import { createOpenAiClient, OpenAiChatModel } from '../ai/client.js';
 import { defineModelRoles, type StandardModelRoleKey } from '../ai/standardRoles.js';
@@ -51,8 +51,7 @@ export interface ServiceAgentsRateLimit {
  * without them personal data would reach the model unnoticed and knowledge
  * would stay unranked, so both are required.
  */
-export type ServiceAgentsModelRoles = AgentModelRoles &
-  Required<Pick<AgentModelRoles, 'getSlot' | 'resolveReranker'>>;
+export type ServiceAgentsModelRoles = AgentRoutesModelRoles;
 
 export interface ServiceAgentsOptions {
   /** Service name, with or without `af-`; tool rights use the short name, e.g. `wiki:data:read`. */
@@ -187,13 +186,8 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
   const { schema, manager } = options.settings;
   const { authorize, csrf } = options.auth;
   const env = options.env ?? process.env;
-  for (const name of ['getSlot', 'resolveReranker'] as const) {
-    if (options.modelRoles && typeof options.modelRoles[name] !== 'function') {
-      throw new TypeError(
-        `createServiceAgents option "modelRoles.${name}" is required: without it the role ` +
-          `${name === 'getSlot' ? 'pii_guard' : 'reranker'} is not applied`,
-      );
-    }
+  if (options.modelRoles) {
+    assertModelRoles('createServiceAgents', options.modelRoles, ['getSlot', 'resolveReranker']);
   }
   const saved = options.modelRoles ? undefined : savedModelRoles(options.service, db, env);
   const modelRoles = options.modelRoles ?? saved!;
