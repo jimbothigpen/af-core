@@ -411,9 +411,9 @@ describe('no place for ui-oauth-consent: not for an OAuth authorization server',
     ['a test that fakes a provider', { 'test/fake.ts': `app.get('/oauth/token', () => 1);` }],
     ['a Go client', { 'main.go': 'var u = issuer + "/oauth/token"\nvar v = "https://id.example/oauth/token"' }],
   ])('passes for %s', (_what, files) => {
-    const report = judge(files);
+    const report = checkAlignment(service(files), [consent]);
     expect(report.errors).toEqual([]);
-    expect(state(report, 'ui-oauth-consent')).toBe('no-place');
+    expect(state(report, 'ui-oauth-consent')).toBe('not-applicable');
   });
 
   it.each<[string, Record<string, string>]>([
@@ -826,7 +826,7 @@ describe('parts that ServiceDocument and ServiceShell bring along', () => {
     };
     expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';\nexport const doc = ServiceDocument;`)).toEqual(['used', 'unanswered']);
     expect(states(`import { ServiceShell } from '@agent-fabric/core/next';\nexport const shell = ServiceShell;`)).toEqual(['used', 'used']);
-    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['unanswered', 'unanswered']);
+    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['not-applicable', 'unanswered']);
   });
 });
 
@@ -1157,9 +1157,9 @@ describe('rights and audit contract used through core', () => {
       alignment: { noPlace: Record<string, string> };
     };
     const noPlace = Object.keys(configured.alignment.noPlace);
-    // The template is no authorization server, so its ui-oauth-consent answer holds.
-    expect(state(report, 'ui-oauth-consent')).toBe('no-place');
-    const refused = noPlace.filter((id) => id !== 'ui-oauth-consent');
+    // The template is no authorization server, so ui-oauth-consent is not applicable (and its old noPlace is removable).
+    expect(state(report, 'ui-oauth-consent')).toBe('not-applicable');
+    const refused = noPlace;
     expect(report.errors).toHaveLength(refused.length);
     const text = report.errors.join('\n');
     // Answers the template keeps, although core's part is what the template imports and calls.

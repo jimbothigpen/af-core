@@ -1166,6 +1166,30 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /\.replace\s*\(/.test(node.getText()) &&
     /\[(?:EMAIL|SSN|PHONE|REDACTED)/.test(node.getText())),
   'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
+  'custom app navigation sidebars': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isJsxOpeningElement(node) &&
+    /^(?:nav|aside)$/i.test(node.tagName.getText()) &&
+    /sidebar|nav/i.test(node.getText())),
+  'custom Next.js layout shells': nodes((node) =>
+    /(?:^|\/)app\/layout\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isJsxOpeningElement(node) &&
+    /^(?:html|body)$/i.test(node.tagName.getText())),
+  'custom /api/auth/session React hooks': httpCalls(/\/api\/auth\/session\b/),
+  'custom form field wrappers': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^FormField$/i.test(node.name?.getText() ?? '')),
+  'ad-hoc settings input renderers': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    /(?:setting|config)/i.test(surroundingFunction(node)) &&
+    getTs().isJsxSelfClosingElement(node) &&
+    node.tagName.getText() === 'input'),
+  'toast notification libraries': packages(['sonner', 'react-hot-toast', 'react-toastify']),
+  'custom toast components': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:Toast|Toaster|ToastProvider)$/i.test(node.name?.getText() ?? '')),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1203,6 +1227,14 @@ const WORK_RULE_IDS = new Set<string>([
   'model-slot-runner',
   'pii-guard',
   'agent-run-files',
+  'ui-shell',
+  'ui-theme',
+  'ui-auth',
+  'ui-oauth-consent',
+  'ui-primitives',
+  'ui-table',
+  'ui-form',
+  'ui-toast',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
@@ -1217,6 +1249,11 @@ const WORK_DETECTORS: Readonly<Record<string, (context: Context) => AlignmentFin
           /base64/i.test(node.getText()))(scan);
         return lines.length > 0 ? [{ replaces: 'custom base64 JSON cursor helpers', file: scan.source.file, line: lines[0]! }] : [];
       }),
+};
+
+/** Work-presence predicates for entries whose applicability depends on service facts rather than `replaces`. */
+const WORK_APPLICABLE: Readonly<Record<string, (facts: NoPlaceFacts) => boolean>> = {
+  'ui-oauth-consent': (facts) => facts.authorizationServer !== undefined,
 };
 
 const hasWorkRule = (id: string): boolean => WORK_RULE_IDS.has(id) || id in WORK_DETECTORS;
@@ -1264,6 +1301,10 @@ const ROUTES: Readonly<Record<string, RouteSpec>> = {
   'custom /settings pages': {
     kind: 'page',
     pattern: /^\/settings(?:\/|$)/,
+  },
+  'custom OAuth consent pages': {
+    kind: 'page',
+    pattern: /^\/(?:oauth\/)?consent(?:\/|$)/,
   },
 };
 
@@ -2051,7 +2092,8 @@ export function checkAlignment(
       }
     }
     const mustHave = entry.required || (Boolean(entry.everyService) && hasPackageJson);
-    const notApplicable = !mustHave && hasWorkRule(entry.id) && used.length === 0 && own.length === 0 && !sameRules;
+    const workPresent = own.length > 0 || (WORK_APPLICABLE[entry.id]?.(facts) ?? false);
+    const notApplicable = !mustHave && hasWorkRule(entry.id) && used.length === 0 && !workPresent && !sameRules;
     const item = (state: AlignmentState, more: Partial<AlignmentItem> = {}): AlignmentItem => ({
       id: entry.id, area: entry.area, required: entry.required, state, used, own, notSearched,
       ...(sameRules ? { sameRules } : {}), ...more,

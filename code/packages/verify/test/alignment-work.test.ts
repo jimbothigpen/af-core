@@ -141,3 +141,24 @@ it('detects own work or marks not-applicable for ai, models, agent-run-files gro
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for ui-* group 1 (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['ui-shell', { 'src/app/layout.tsx': 'export default function Layout({ children }: { children: any }) { return <html><body>{children}</body></html>; }' }],
+    ['ui-theme', { 'src/theme.tsx': 'import { ThemeProvider } from "next-themes"; void ThemeProvider;' }],
+    ['ui-auth', { 'src/auth.tsx': 'export function useSession() { return fetch("/api/auth/session"); }' }],
+    ['ui-oauth-consent', { 'src/app/oauth/consent/page.tsx': 'export default function Consent() { return <div />; }' }],
+    ['ui-primitives', { 'src/ui.tsx': 'export function Button() { return <button />; }' }],
+    ['ui-table', { 'src/tbl.tsx': 'export function T() { return <table />; }' }],
+    ['ui-form', { 'src/form.tsx': 'export function FormField() { return <div />; }' }],
+    ['ui-toast', { 'src/toast.tsx': 'import { toast } from "sonner"; void toast;' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});
