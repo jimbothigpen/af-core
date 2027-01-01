@@ -319,14 +319,16 @@ Add the routes as `code/template/src/app/api/openapi.json/route.ts` does: `build
 - Write `GET /api/v1/models` as a literal object in `routes` (not inside a `.map(...)` tuple list) so `af-verify` reads the path as an OpenAPI declaration and not as a call:
 
 ```ts
-{
-  method: 'GET',
-  path: '/api/v1/models',
-  operationId: 'listModels',
-  summary: 'List the Assistant as a model',
-  tags: ['Agents'],
-  responses: { 200: { description: 'OK' } },
-},
+const routes = [
+  {
+    method: 'GET',
+    path: '/api/v1/models',
+    operationId: 'listModels',
+    summary: 'List the Assistant as a model',
+    tags: ['Agents'],
+    responses: { 200: { description: 'OK' } },
+  },
+];
 ```
 
 ## 8. Update `scrubPii` and personal-data handling (Breaking)
