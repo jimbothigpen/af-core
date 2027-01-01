@@ -38,6 +38,7 @@
 ### Fixed
 
 - Template and verify require `playwright-core` exactly `1.60.0` to match shared Chromium browsers. The supplied check rejects another declared or installed version.
+- **Non-breaking** (`@agent-fabric/core` 0.4.27): with `{ strict: true }`, a 40+ character opaque value at the end of a sentence is redacted even when a full stop follows it (`secret leaked: <45 characters>.`); a 40-hex Git SHA before a full stop, a path segment and a file name with an extension (`<50 characters>.txt`) stay accepted. Default redaction is unchanged.
 
 ## 0.4.26 — 2026-12-31
 
