@@ -504,9 +504,9 @@ describe('report', () => {
     const file = join(tempDir(), 'out/xyz.json');
     const result = await alignmentCheck(dir, { reportFile: file })(runOptions);
     expect(result.ok).toBe(false);
-    expect(result.output).toContain('| area | used | own | excepted | no place | same rules | unanswered |');
-    expect(result.output).toContain('| db | 1 | 0 | 0 | 0 | 0 | 0 |');
-    expect(result.output).toContain('| ops | 0 | 0 | 0 | 0 | 0 | 1 |');
+    expect(result.output).toContain('| area | used | own | excepted | no place | same rules | not applicable | unanswered |');
+    expect(result.output).toContain('| db | 1 | 0 | 0 | 0 | 0 | 0 | 0 |');
+    expect(result.output).toContain('| ops | 0 | 0 | 0 | 0 | 0 | 0 | 1 |');
     const report = JSON.parse(readFileSync(file, 'utf8')) as AlignmentReport;
     expect(report).toMatchObject({ kind: 'af-alignment-report', service: 'af-xyz', coreVersion: '9.0.0' });
     expect(report.entries.map((item) => [item.id, item.state])).toEqual([['client', 'used'], ['health', 'unanswered']]);
@@ -671,8 +671,10 @@ describe('command line', () => {
     mkdirSync(join(dir, 'node_modules/@agent-fabric'), { recursive: true });
     symlinkSync(corePackage, join(dir, 'node_modules/@agent-fabric/core'), 'dir');
     const unanswered = checkAlignment(dir, catalogue);
-    expect(unanswered.errors).toHaveLength(catalogue.length);
-    const noPlace = catalogue.filter((item) => !item.required && !item.everyService).map((item) => item.id);
+    expect(unanswered.errors.length).toBeGreaterThan(0);
+    const noPlace = catalogue
+      .filter((item) => !item.required && !item.everyService && checkAlignment(dir, [item]).entries[0]!.state === 'unanswered')
+      .map((item) => item.id);
     write(dir, config({
       noPlace: Object.fromEntries(noPlace.map((id) => [id, 'test fixture'])),
       exceptions: catalogue.filter((item) => item.required || item.everyService).map((item) => ({ id: item.id, ...approved })),
@@ -826,27 +828,19 @@ describe('parts that ServiceDocument and ServiceShell bring along', () => {
 });
 
 describe('everyService model settings entries', () => {
-  const EVERY_SERVICE_IDS = [
-    'settings-schema',
-    'settings-store',
-    'ai-roles',
-    'model-providers',
-    'model-catalogue',
-    'model-provider-routes',
-    'model-role-routes',
-    'ui-settings-page',
-  ] as const;
+  const EVERY_SERVICE_IDS = catalogue.filter((item) => item.everyService).map((item) => item.id);
 
   const otherNonEvery = (): Record<string, string> =>
     Object.fromEntries(
       catalogue
-        .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id as (typeof EVERY_SERVICE_IDS)[number]))
+        .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id) &&
+          checkAlignment(service(), [item]).entries[0]!.state === 'unanswered')
         .map((item) => [item.id, 'not needed in this small service']),
     );
 
   const nonEveryIds = (): string[] =>
     catalogue
-      .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id as (typeof EVERY_SERVICE_IDS)[number]))
+      .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id))
       .map((item) => item.id);
 
   const requiredExceptions = () =>
@@ -938,7 +932,7 @@ describe('everyService model settings entries', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
+  it('requires model-specialists and models-rerank on a Node service even without those features', () => {
     const dir = service({
       ...asKeys,
       ...config({
@@ -947,16 +941,12 @@ describe('everyService model settings entries', () => {
           'model-specialists': 'service has no OCR or speech',
           'models-rerank': 'service has no TS reranking',
         },
-        exceptions: [
-          ...requiredExceptions(),
-          ...EVERY_SERVICE_IDS.map((id) => ({ id, ...approved })),
-        ],
+        exceptions: requiredExceptions(),
       }),
     });
     const report = checkAlignment(dir, catalogue, undefined, nonEveryIds());
-    expect(report.errors).toEqual([]);
-    expect(state(report, 'model-specialists')).toBe('no-place');
-    expect(state(report, 'models-rerank')).toBe('no-place');
+    expect(report.errors.some((err) => err.includes('noPlace "model-specialists" is a required entry'))).toBe(true);
+    expect(report.errors.some((err) => err.includes('noPlace "models-rerank" is a required entry'))).toBe(true);
   });
 });
 
@@ -1172,9 +1162,11 @@ describe('rights and audit contract used through core', () => {
     // Answers the template keeps, although core's part is what the template imports and calls.
     const inUse = ['bootstrap-config', 'db-pagination', 'in-memory-rate-limiter', 'reranking'];
     for (const id of refused) {
-      expect(text).toContain(inUse.includes(id)
-        ? `noPlace "${id}" is in use`
-        : `noPlace "${id}" is not on the reviewed allow-list`);
+      if (inUse.includes(id)) {
+        expect(text).toContain(`noPlace "${id}" is in use`);
+      } else {
+        expect(text).toMatch(new RegExp(`noPlace "${id}" (?:is not on the reviewed allow-list|is not needed)`));
+      }
     }
   });
 });

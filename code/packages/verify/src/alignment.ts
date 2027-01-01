@@ -36,7 +36,7 @@ export interface CatalogueEntry {
   includedIn?: readonly string[];
 }
 
-export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'unanswered';
+export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'not-applicable' | 'unanswered';
 
 export interface AlignmentFinding {
   replaces: string;
@@ -84,6 +84,8 @@ const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
 export const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 export const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
 const TEST_AREA = 'testing';
+/** Non-testing-area entries whose use in test files still counts (e.g. validating against core's catalogue). */
+const TEST_ALLOWED_IDS = new Set(['capability-catalogue']);
 /** Areas whose parts are meant for build scripts too. */
 const SCRIPT_AREAS = new Set(['ui', TEST_AREA]);
 const SAME_RULES_EXTENSIONS = new Set(['.go', '.py']);
@@ -1104,7 +1106,29 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   }),
   'ai (Vercel AI SDK)': packages(['ai']),
   'presidio clients': httpCalls(/presidio/i),
+  'hand-written tsvector columns and GIN indexes': strings(/\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery)\b|\bUSING\s+GIN\b/i),
+  'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
+  'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
 };
+
+/** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
+const WORK_RULE_IDS = new Set<string>([
+  'db-full-text-search',
+]);
+
+/** Additional per-id own-work detectors beyond `replaces` strings. */
+const WORK_DETECTORS: Readonly<Record<string, (context: Context) => AlignmentFinding[]>> = {};
+
+const hasWorkRule = (id: string): boolean => WORK_RULE_IDS.has(id) || id in WORK_DETECTORS;
+
+function sourceParseErrors(source: Source): string[] {
+  const t = getTs();
+  const diagnostics = (source.ast as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+  if (diagnostics.length === 0) return [];
+  const first = diagnostics[0]!;
+  const line = first.start !== undefined ? source.ast.getLineAndCharacterOfPosition(first.start).line + 1 : 1;
+  return [`${source.file}:${line}: failed to parse (${t.flattenDiagnosticMessageText(first.messageText, ' ')})`];
+}
 
 interface RouteSpec {
   kind: 'api' | 'page';
@@ -1862,6 +1886,7 @@ export function checkAlignment(
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
   const answers = loadAnswers(dir);
   const errors = [...answers.errors];
+  for (const scan of scans) errors.push(...sourceParseErrors(scan.source));
   const processes = loadProcesses(dir);
   errors.push(...processes.errors.map((message) => `af-verify.json: ${message}`));
   const readers = new Set(processes.readers.keys());
@@ -1885,7 +1910,7 @@ export function checkAlignment(
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
       .filter(({ source }) =>
-        (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
+        (entry.area === TEST_AREA || TEST_ALLOWED_IDS.has(entry.id) || !TEST_PATH_RE.test(source.file)) &&
         (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
       .flatMap((scan) => {
         const line = scan.imports.find((item) => takes(entry, item))?.line ??
@@ -1894,12 +1919,19 @@ export function checkAlignment(
         return line === undefined ? [] : [`${scan.source.file}:${line}`];
       });
 
+    const context: Context = { dir, scans, files, entry, readers };
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];
     for (const text of entry.replaces) {
-      const found = search(text, { dir, scans, files, entry, readers });
+      const found = search(text, context);
       if (found) own.push(...found);
       else notSearched.push(text);
+    }
+    const extraWork = WORK_DETECTORS[entry.id]?.(context) ?? [];
+    for (const finding of extraWork) {
+      if (!own.some((existing) => existing.file === finding.file && existing.line === finding.line && existing.replaces === finding.replaces)) {
+        own.push(finding);
+      }
     }
 
     const noPlace = answers.noPlace.get(entry.id);
@@ -1915,10 +1947,17 @@ export function checkAlignment(
       }
     }
     const mustHave = entry.required || (Boolean(entry.everyService) && hasPackageJson);
+    const notApplicable = !mustHave && hasWorkRule(entry.id) && used.length === 0 && own.length === 0 && !sameRules;
     const item = (state: AlignmentState, more: Partial<AlignmentItem> = {}): AlignmentItem => ({
       id: entry.id, area: entry.area, required: entry.required, state, used, own, notSearched,
       ...(sameRules ? { sameRules } : {}), ...more,
     });
+
+    if (notApplicable) {
+      if (noPlace !== undefined) errors.push(`noPlace "${entry.id}" is not needed (no such work in service); remove it`);
+      if (exception !== undefined) errors.push(`exception for "${entry.id}" is not needed (no such work in service); remove it`);
+      return item('not-applicable');
+    }
 
     if (noPlace !== undefined) {
       if (exception) errors.push(`"${entry.id}" has both noPlace and an exception; keep one`);
@@ -1984,7 +2023,7 @@ export function checkAlignment(
 
 const COLUMNS: ReadonlyArray<[AlignmentState, string]> = [
   ['used', 'used'], ['own', 'own'], ['excepted', 'excepted'], ['no-place', 'no place'],
-  ['same-rules', 'same rules'], ['unanswered', 'unanswered'],
+  ['same-rules', 'same rules'], ['not-applicable', 'not applicable'], ['unanswered', 'unanswered'],
 ];
 
 export function formatAlignmentTable(report: AlignmentReport): string {
