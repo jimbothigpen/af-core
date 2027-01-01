@@ -38,6 +38,10 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 `@agent-fabric/core` depends on `better-sqlite3` for its SQLite backend for development and tests (`@agent-fabric/core/db`). With `NODE_ENV=production`, SQLite and local blob storage are refused: see the [upgrade checklist](../../../docs/adoption/upgrade-no-persistent-disk.md). Minimal/slim Debian or Alpine Docker builds installing from npm or source must include `python3`, `make`, and `g++` (for `node-gyp`) in the build/deps image stage.
 
+## Adoption and Upgrade Guides
+
+The published package carries the adoption and upgrade guides of its own version in `node_modules/@agent-fabric/core/docs/adoption/`. Start with the `upgrade-*.md` files when you raise the version.
+
 ## Subpath Exports
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL; SQLite for development and tests), `assertProductionDatabase` (start check that refuses SQLite in production), `createDbSingleton`, `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.

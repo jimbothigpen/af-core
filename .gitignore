@@ -5,6 +5,8 @@ dist/
 out/
 coverage/
 *.tsbuildinfo
+# Copied from docs/adoption by the core build
+code/packages/core/docs/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

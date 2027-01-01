@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): the published package contains the adoption and upgrade guides; read them in `node_modules/@agent-fabric/core/docs/adoption/`.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed
