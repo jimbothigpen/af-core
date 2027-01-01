@@ -1,6 +1,6 @@
 # Upgrading from 0.4.27 to the next release
 
-The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role, and `local-state` is stricter; both are Breaking (see step 9). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 8).
+The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role, and `local-state` is stricter; both are Breaking (see step 11). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9).
 
 The example is `code/template`: `src/lib/assistant.ts`, `src/lib/examples.ts`, `src/lib/models.ts` and the routes under `src/app`.
 
@@ -10,7 +10,7 @@ Follow the steps in order.
 
 Install `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` at the same version, the next release. The `supplied` check fails on different versions.
 
-Run core migrations before the first request. The agents keep pending actions in `af_agent_decisions`.
+Run core migrations before the first request. The agents keep pending actions in `af_agent_decisions`. Services that pick core migrations by id must include `0011_agent_decisions`.
 
 ## 2. Define the rights
 
@@ -22,7 +22,11 @@ The data agent works only as far as the caller may. Rights are `<service>:<area>
 | A tool | the right the tool declares |
 | Settings messages | the right to configure (`<service>:config:write` or the role `admin`) |
 
-The role `admin` covers every right. Core does not give signed-in people data rights: the function passed as `auth.authorize` returns them. The template adds `template:data:read`, `write` and `delete` to a session actor and leaves an API key with its own scopes. List the scopes where the service publishes them (`TEMPLATE_SCOPES` in `src/lib/capabilities.ts`).
+The role `admin` covers every right. Core does not give signed-in people data rights: the function passed as `auth.authorize` returns them. The template adds `template:data:read`, `write` and `delete` to a session actor and leaves an API key with its own scopes.
+
+If your service already has its own rights (for example `<service>:tasks:read`), every caller of the data agent, Assistant and protocol addresses (`/api/assistant/chat`, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` Assistant skill) still needs `<service>:data:read` (or `<service>:config:write` / `admin`; custom A2A skills and methods need only their own `right`). Existing API keys get `403` until granted `<service>:data:read`.
+
+List the new `<service>:data:*` scopes where the service publishes them (`TEMPLATE_SCOPES` in `src/lib/capabilities.ts`), and update tests that assert the capability scope list. In OpenAPI, move any existing `/api/assistant/chat` entry from the config right to `<service>:data:read` (see step 7).
 
 ## 3. Declare tools and knowledge
 
@@ -70,11 +74,45 @@ export const knowledge: readonly AgentSkill[] = [
 ];
 ```
 
+### Reusing existing MCP tool handlers
+
+To reuse an `McpToolDefinition` handler as an `AgentTool`, build `McpToolContext.auth` from `context.actor` (never from the model's `args`) and refuse writes when `actor?.subject` is missing:
+
+```ts
+import type { AgentTool } from '@agent-fabric/core/agent';
+import type { McpToolDefinition } from '@agent-fabric/core/mcp';
+
+function fromMcpTool(mcpTool: McpToolDefinition, right: string): AgentTool {
+  const isRead = Boolean(mcpTool.annotations.readOnlyHint) && !mcpTool.annotations.destructiveHint;
+  return {
+    name: mcpTool.name,
+    description: mcpTool.description,
+    inputSchema: mcpTool.inputSchema,
+    right,
+    ...(isRead ? { readOnly: true } : {}),
+    ...(mcpTool.annotations.destructiveHint ? { destructive: true } : {}),
+    execute: (args, { signal, toolCallId, tenantId, actor }) => {
+      if (!isRead && !actor?.subject) throw new Error('Signed-in subject required');
+      return mcpTool.handler(args as Record<string, unknown>, {
+        signal,
+        requestId: toolCallId,
+        tenantId,
+        auth: {
+          subject: actor?.subject,
+          scopes: [...(actor?.scopes ?? []), ...(actor?.grants ?? [])],
+          tenantId,
+        },
+      });
+    },
+  };
+}
+```
+
 ## 4. Declare the model settings
 
 Both agents use the model of the role `agent`.
 
-Without the `modelRoles` option, `createServiceAgents` reads that role from the settings saved in `db`, then from `AF_<SERVICE>_ROLE_AGENT`, and reaches the model with `OPENAI_BASE_URL` and `OPENAI_API_KEY`. It skips a saved target that names a provider.
+Without the `modelRoles` option, `createServiceAgents` reads that role from the settings saved in `db` first, then from `AF_<SERVICE>_ROLE_AGENT` in `env` (a model saved in settings wins over `env`), and reaches the model with `OPENAI_BASE_URL` and `OPENAI_API_KEY`. It skips a saved target that names a provider (`providerId::modelKey`), so a service with a saved provider target that does not pass `modelRoles` answers `409` (`no_model_for_role`).
 
 The agents call the role through `createFallbackLLM`: when a model call fails or passes the `timeoutMs` of its target, the same call goes to the next saved target. Only the model call is repeated, so a tool that already ran does not run again. To use this, save more than one target for the role, for example `AF_WIKI_ROLE_AGENT='first-model, second-model'`. With your own `modelRoles`, return the model of `roles.resolveRole` (a catalogue of `defineModelRoles`), which holds all targets; a model built from the first target alone has no fallback.
 
@@ -107,6 +145,8 @@ As in `code/template/src/lib/models.ts` and `assistant.ts`:
 4. Pass a `resolveRole` that calls `roles.resolveRole` and builds the model of the saved provider (`toChatModel`), and a `resolveReranker` that gives a `RerankerClient` (`@agent-fabric/models`) for the targets of the saved providers (`createGatewayEndpointResolver`).
 5. Before each request, load what was saved since the last one: `manager.load()`, `registry.reload()`, `roles.invalidate()`.
 
+**If your service has an async per-request model resolver:** `modelRoles.resolveRole` is synchronous and `createServiceAgents` is built once (for example with `lazy(...)` in step 5). Keep `getSlot`, `resolveRole` and `resolveReranker` synchronous readers of the in-memory `roles` / `registry` state (or an `AsyncLocalStorage` / request-scoped cache), and run the async load/reload (`manager.load()`, `registry.reload()`, `roles.invalidate()`, or your own async lookup) in the request wrapper before calling `agents[address](request)`.
+
 ```ts
 import type { ServiceAgentsOptions } from '@agent-fabric/core/agent';
 import type { ChatModel, RerankEndpoint, RoleCatalogue, RoleSlotTarget, StandardModelRoleKey } from '@agent-fabric/core/ai';
@@ -126,34 +166,62 @@ The settings page has the `providers`, `modelRoles` and `agents` parts of `stand
 
 ## 5. Mount the agents
 
-Replace the service's own wiring of `createAssistantRoutes` and `createAgentDefinitionRoutes` with one `createServiceAgents`:
+Replace the service's own wiring of `createAssistantRoutes` and `createAgentDefinitionRoutes` with one `createServiceAgents`, built once with `lazy(...)` and refreshed before each non-`agentCard` request as `code/template/src/lib/assistant.ts` does:
 
 ```ts
 import {
   createServiceAgents,
   type AgentSkill,
   type AgentTool,
+  type ServiceAgents,
   type ServiceAgentsOptions,
 } from '@agent-fabric/core/agent';
 import { createDbAuditStore, type DbClient } from '@agent-fabric/core/db';
 
-declare const db: DbClient;
+declare function lazy<T>(init: (env: NodeJS.ProcessEnv) => Promise<T>): (env?: NodeJS.ProcessEnv) => Promise<T>;
+declare function migrate(): Promise<void>;
+declare function getDb(): Promise<DbClient>;
+declare function loadModels(env: NodeJS.ProcessEnv): Promise<void>;
+declare function unavailable(name: string, error: unknown): Response;
 declare const tools: readonly AgentTool[];
 declare const knowledge: readonly AgentSkill[];
 declare const settings: ServiceAgentsOptions['settings']; // { schema, manager }
 declare const auth: ServiceAgentsOptions['auth']; // { authorize, csrf }
 declare const modelRoles: ServiceAgentsOptions['modelRoles'];
 
-export const agents = createServiceAgents({
-  service: 'af-wiki',
-  tools,
-  knowledge,
-  db,
-  settings,
-  auth,
-  audit: createDbAuditStore(db),
-  modelRoles,
+const getAgents = lazy(async (env) => {
+  await migrate();
+  const db = await getDb();
+  const agents = createServiceAgents({
+    service: 'af-wiki',
+    tools,
+    knowledge,
+    db,
+    settings,
+    auth,
+    audit: createDbAuditStore(db),
+    modelRoles,
+    env,
+  });
+  return { manager: settings.manager, agents };
 });
+
+export async function handleAgentRequest(
+  address: keyof ServiceAgents,
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Response> {
+  try {
+    const { manager, agents } = await getAgents(env);
+    if (address !== 'agentCard') {
+      await manager.load();
+      await loadModels(env);
+    }
+    return await agents[address](request);
+  } catch (error) {
+    return unavailable('Assistant', error);
+  }
+}
 ```
 
 Optional: `env`, `publicUrl` (the base URL in the agent card; else `PUBLIC_URL`, else the origin of the request), `version` (the version in the agent card; else `SERVICE_VERSION` or `BUILD_VERSION`, else the `version` of `package.json` in the working directory, else `1.0.0`), `rateLimit` and `onError`.
@@ -174,11 +242,11 @@ Each property of the result is a handler taking a `Request`. In Next.js, each ro
 
 Every exported request method of a protocol route has to use the handler. Remove the service's own code at these addresses. `createServiceAgents` does not serve `/api/ag-ui/{mode}`; keep `createAgUiHandler` for it.
 
-The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They share the rate limit above. They have no audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](../../code/packages/core/README.md#both-agents-in-one-call).
+The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They share the rate limit above. They have no audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](https://github.com/jimbothigpen/af-core/blob/main/code/packages/core/README.md#both-agents-in-one-call).
 
 ### A service with its own A2A API
 
-A service whose `/api/a2a` is its own task API gives its skills and methods to `createServiceAgents` in the `a2a` option and removes its own handler. The Assistant skill stays.
+A service whose `/api/a2a` is its own task API gives **all** of its existing skills and JSON-RPC methods (for example `GetTask`, `ListTasks`, `CancelTask`, or older method names like `tasks/get`) to `createServiceAgents` in the `a2a` option before removing its own handler, so callers do not lose them. The Assistant skill stays.
 
 ```ts
 import { A2A_JSONRPC_ERROR_CODES, A2aError } from '@agent-fabric/core/a2a';
@@ -228,10 +296,17 @@ export const agents = createServiceAgents({
 - `createServiceAgents` throws at start for a skill or method named `assistant`, a method named `SendMessage`, `SendStreamingMessage` or `SubscribeToTask`, a name used twice, or a missing right.
 - `GET /api/a2a` answers `405` with core's handler. A route file that exports `GET` has to export `agents.a2a` for it too, not an answer of its own.
 
+### Migrating an existing assistant
+
+- **Consumers of old `/api/assistant/...` routes (such as `/api/assistant/fleet`):** `createServiceAgents` owns `/api/assistant/*` (`chat`, `proposals/{id}/*`, `actions/{id}/*`). Update internal UI and external callers from old custom assistant paths to `/api/assistant/chat` (or `AssistantPage`), or keep explicit compatibility routes outside core's `/api/assistant/*` handler if external clients still call them.
+- **Existing PII scrubbing and history:** Remove manual `scrubPii` calls from your assistant route or `ChatModel`; `createServiceAgents` runs `pii_guard` per request when configured and restores values before tools execute and before streaming. Note that `POST /api/assistant/chat` takes `{ input: string }` without stored multi-turn history, whereas `POST /api/v1/chat/completions` and `POST /api/ag-ui` forward the caller's `messages` history to the data agent.
+- **Identity passed to a non-Node backend:** When a tool in `tools` calls a Go, Python or other backend, pass the caller's identity from `AgentTool.execute`'s second argument (`actor?.subject`, `tenantId`, and rights or a forwarded token) — never from the model's `args` — and refuse writes without `actor?.subject`.
+- **Protocol auth and model name:** `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/a2a` authenticate via `auth.authorize(request, 'chat')` (requiring `<service>:data:read`, `<service>:config:write` or `admin`, plus CSRF for browser requests unless `auth.csrf: false`). `GET /api/v1/models` returns one model named `<service>-assistant` (for example `wiki-assistant`); update protocol clients that expect a different model name.
+
 ## 6. Show the Assistant to everyone
 
 - `ServiceShell` now shows the Assistant link to every signed-in person.
-- The `/assistant` page renders `AssistantPage` inside `AuthGate`. The page is no longer only for administrators and shows pending data actions with Confirm and Reject.
+- The `/assistant` page renders `AssistantPage` inside `AuthGate` (as `code/template/src/app/assistant/page.tsx` does, since `proxy.ts` does not check authentication); a proxy or middleware guard that blocks or redirects unauthenticated requests before rendering `/assistant` is also enough (`AssistantPage` checks `/api/auth/session` itself). The page is no longer only for administrators and shows pending data actions with Confirm and Reject.
 - `AssistantPage` needs `createAssistantEntryRoutes` or `createServiceAgents` at its `basePath` (default `/api/assistant`). With only `createAssistantRoutes`, people who may not configure are refused.
 - A message goes to the settings agent when the person may configure and it contains "setting", "config", "configure" or "configuration", or names a setting by its full key. Every other message goes to the data agent.
 
@@ -239,7 +314,94 @@ export const agents = createServiceAgents({
 
 Add the routes as `code/template/src/app/api/openapi.json/route.ts` does: `buildAssistantOpenApiRoutes()`, `buildAgentDefinitionOpenApiRoutes()`, the `/actions/` routes of `buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' })`, and entries for the protocol, A2A and agent card addresses.
 
-## 8. Update `af-verify.json`
+- Move any existing `/api/assistant/chat` OpenAPI entry from the config/admin right to `<service>:data:read` (proposals under `/api/assistant/proposals/{id}/*` and `/api/agents*` still require `<service>:config:write` or `admin`).
+- Required rights for the new entries: `/api/assistant/actions/{id}/confirm|reject`, `POST /api/v1/chat/completions`, `GET /api/v1/models`, `GET`/`POST /api/ag-ui`, and `POST /api/a2a` (Assistant skill) need `<service>:data:read` (or `<service>:config:write` / `admin`; custom A2A skills and methods need their own `right`); `GET /.well-known/agent-card.json` is public.
+- Write `GET /api/v1/models` as a literal object in `routes` (not inside a `.map(...)` tuple list) so `af-verify` reads the path as an OpenAPI declaration and not as a call:
+
+```ts
+{
+  method: 'GET',
+  path: '/api/v1/models',
+  operationId: 'listModels',
+  summary: 'List the Assistant as a model',
+  tags: ['Agents'],
+  responses: { 200: { description: 'OK' } },
+},
+```
+
+## 8. Update `scrubPii` and personal-data handling (Breaking)
+
+`scrubPii` now passes text through when `pii_guard` has no model.
+
+The `pii_guard` role is optional. Before, an enabled slot with no targets (the state of a role with no model) threw `PiiUnavailableError`, or returned `degraded: true` with `failOpen: true`. Now it returns the text unchanged with `redacted: false` and `degraded: false`.
+
+These still throw `PiiUnavailableError` unless the slot has `failOpen: true`:
+
+- configured targets that all fail or have no usable endpoint;
+- a saved role setting that cannot be read (`slot.error`). Before, such a setting let the text through unchecked.
+
+If your service relied on the error to stop unchecked text while no model is chosen, check before the call that `roles.getSlot('pii_guard').targets` is not empty, and refuse the text yourself.
+
+### Personal data: the model sees placeholders, tools get the real values
+
+**Agents of core.** Nothing to change for `createServiceAgents`, or for the settings and data agents with roles from `defineModelRoles` / `defineRoleCatalogue`: when `pii_guard` has a model they use it. Expect one guard call for each different message and tool result of a run. The agent's own system prompt and tool definitions are not sent to the guard. Your own `modelRoles` needs `getSlot` (step 4).
+
+**Your own `createAgentRunner`.** Pass the guard, and stop scrubbing inside your `ChatModel`:
+
+```ts
+import { createAgentRunner, piiGuardFromRoles, type AgentModelRoles, type AgentRunnerConfig } from '@agent-fabric/core/agent';
+
+declare const config: AgentRunnerConfig;
+declare const roles: AgentModelRoles;
+
+createAgentRunner({ ...config, piiGuard: () => piiGuardFromRoles(roles) });
+```
+
+**A service that calls `scrubPii` itself.** Its placeholders are only as good as the way back. Restore every text that leaves the model, before a tool runs or a person reads it:
+
+```ts
+import { createPiiRestorer } from '@agent-fabric/core/ai';
+import type { ChatModel, ChatToolCall } from '@agent-fabric/core/ai';
+import { scrubPii, type ModelSlotRunner } from '@agent-fabric/models';
+
+declare const input: string;
+declare const runner: ModelSlotRunner;
+declare const model: ChatModel;
+declare const toolCall: ChatToolCall;
+
+const scrubbed = await scrubPii(input, runner);
+const answer = await model.complete({ messages: [{ role: 'user', content: scrubbed.text }] });
+const restorer = createPiiRestorer(scrubbed.mapping ?? {});
+restorer.restore(answer.content ?? '');    // a whole reply
+restorer.restoreJson(toolCall.arguments);  // tool arguments (JSON text)
+const stream = restorer.stream();          // a streamed reply: push(chunk) …, then flush()
+```
+
+- Keep `mapping` in memory for the one request. Never store or log it. A spread copy of the result (`{ ...scrubbed }`) does not have it.
+- Each call numbers its placeholders from 1. Do not merge the mappings of several calls: use `piiGuard` of `createAgentRunner` for a conversation.
+- `mapping` is empty when the values cannot be found: the guard changed other words, or two placeholders have nothing between them. A placeholder that stands for two values, or that your text already held, is left out. Check that no placeholder is left before a write.
+
+**Holding an action for confirmation.** Restore the arguments first and hold them as your service holds any action. Do not hold the mapping.
+
+## 9. Update reranking to rerank models (Breaking)
+
+`createReranker` takes one `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). It no longer ranks with a chat model.
+
+| Before | Now |
+| --- | --- |
+| `createReranker(chatModel)` ranked with a chat prompt | a type error; without types, the input order with `failOpen: true`, `reason: 'unsupported_model'` |
+| `reranker.model` was that chat model | removed |
+| `options.model` accepted a chat model | takes a `/rerank` model only |
+| `reason: 'truncated'` for a cut-off chat reply | no longer given |
+
+### Reranker steps
+
+1. Run the type check: it names the calls that pass a chat model.
+2. If your service wraps `rerankDocuments` in `createReranker(chatModel)` (which no longer compiles), remove the `createReranker(...)` wrapper and use the `RerankResult` returned by `rerankDocuments(...)` directly.
+3. Otherwise pass `new RerankerClient({ baseUrl, apiKey, model })` (or `targets`) for the `reranker` role instead.
+4. In the model settings, choose a rerank model for the `reranker` role.
+
+## 10. Update `af-verify.json`
 
 For a service that runs `af-verify --alignment`:
 
@@ -296,7 +458,7 @@ Remove the `noPlace` entry when you add the exception: an id with both fails.
 
 To leave an address out, get the operator's approval and add it to `agentSurfaces.exceptions` with `id`, `reason` and `approvedBy`. The ids are `settingsAgent`, `dataAgent`, `chatCompletions`, `models`, `agui`, `a2a` and `agentCard`. An exception for something that is not missing fails. `alignment.noPlace` leaves nothing out here.
 
-## 9. Run `af-verify`
+## 11. Run `af-verify`
 
 ```bash
 npx af-verify .
@@ -342,7 +504,12 @@ The check now also fails when one of these sets or passes through `AF_TEST_ALLOW
 
 A service sets `UI_ENABLED=false`. `createUiGate` and `isUiEnabled` read `UI_ENABLED`, not `AF_UI_ENABLED`: rename a setting of that name, and replace own checks of it with core's gate.
 
-## 10. Try it
+## 12. Try it
+
+Prerequisites:
+- A model is configured for the `agent` role (in Settings > Models, or `AF_<SERVICE>_ROLE_AGENT` with `OPENAI_BASE_URL` / `OPENAI_API_KEY`).
+- The non-admin user has `<service>:data:read` and `<service>:data:delete` (or another tool marked `destructive: true`).
+- The API key in step 4 has been granted `<service>:data:read`.
 
 1. Sign in as a person who is not an administrator and open `/assistant`.
 2. Ask for something that a read tool answers.
@@ -387,75 +554,6 @@ To clear a key through the API, send JSON `null` for that field:
 ```
 
 A stored key is never reused for a new address. If an update changes the address while the key is omitted, `""` or `********`, it is refused with `400` and `Enter "<key>" again for a new address`; enter the new key or send `null` to clear it. A provider that needs no key still updates with no key.
-
-## Breaking: `scrubPii` passes text through when `pii_guard` has no model
-
-The `pii_guard` role is optional. Before, an enabled slot with no targets (the state of a role with no model) threw `PiiUnavailableError`, or returned `degraded: true` with `failOpen: true`. Now it returns the text unchanged with `redacted: false` and `degraded: false`.
-
-These still throw `PiiUnavailableError` unless the slot has `failOpen: true`:
-
-- configured targets that all fail or have no usable endpoint;
-- a saved role setting that cannot be read (`slot.error`). Before, such a setting let the text through unchecked.
-
-If your service relied on the error to stop unchecked text while no model is chosen, check before the call that `roles.getSlot('pii_guard').targets` is not empty, and refuse the text yourself.
-
-## Personal data: the model sees placeholders, tools get the real values
-
-**Agents of core.** Nothing to change for `createServiceAgents`, or for the settings and data agents with roles from `defineModelRoles` / `defineRoleCatalogue`: when `pii_guard` has a model they use it. Expect one guard call for each different message and tool result of a run. The agent's own system prompt and tool definitions are not sent to the guard. Your own `modelRoles` needs `getSlot` (step 4).
-
-**Your own `createAgentRunner`.** Pass the guard, and stop scrubbing inside your `ChatModel`:
-
-```ts
-import { createAgentRunner, piiGuardFromRoles, type AgentModelRoles, type AgentRunnerConfig } from '@agent-fabric/core/agent';
-
-declare const config: AgentRunnerConfig;
-declare const roles: AgentModelRoles;
-
-createAgentRunner({ ...config, piiGuard: () => piiGuardFromRoles(roles) });
-```
-
-**A service that calls `scrubPii` itself.** Its placeholders are only as good as the way back. Restore every text that leaves the model, before a tool runs or a person reads it:
-
-```ts
-import { createPiiRestorer } from '@agent-fabric/core/ai';
-import type { ChatModel, ChatToolCall } from '@agent-fabric/core/ai';
-import { scrubPii, type ModelSlotRunner } from '@agent-fabric/models';
-
-declare const input: string;
-declare const runner: ModelSlotRunner;
-declare const model: ChatModel;
-declare const toolCall: ChatToolCall;
-
-const scrubbed = await scrubPii(input, runner);
-const answer = await model.complete({ messages: [{ role: 'user', content: scrubbed.text }] });
-const restorer = createPiiRestorer(scrubbed.mapping ?? {});
-restorer.restore(answer.content ?? '');    // a whole reply
-restorer.restoreJson(toolCall.arguments);  // tool arguments (JSON text)
-const stream = restorer.stream();          // a streamed reply: push(chunk) …, then flush()
-```
-
-- Keep `mapping` in memory for the one request. Never store or log it. A spread copy of the result (`{ ...scrubbed }`) does not have it.
-- Each call numbers its placeholders from 1. Do not merge the mappings of several calls: use `piiGuard` of `createAgentRunner` for a conversation.
-- `mapping` is empty when the values cannot be found: the guard changed other words, or two placeholders have nothing between them. A placeholder that stands for two values, or that your text already held, is left out. Check that no placeholder is left before a write.
-
-**Holding an action for confirmation.** Restore the arguments first and hold them as your service holds any action. Do not hold the mapping.
-
-## Breaking: reranking uses rerank models only
-
-`createReranker` takes one `/rerank` model (`RerankEndpoint`, for example `RerankerClient` from `@agent-fabric/models`). It no longer ranks with a chat model.
-
-| Before | Now |
-| --- | --- |
-| `createReranker(chatModel)` ranked with a chat prompt | a type error; without types, the input order with `failOpen: true`, `reason: 'unsupported_model'` |
-| `reranker.model` was that chat model | removed |
-| `options.model` accepted a chat model | takes a `/rerank` model only |
-| `reason: 'truncated'` for a cut-off chat reply | no longer given |
-
-### Reranker steps
-
-1. Run the type check: it names the calls that pass a chat model.
-2. Pass `new RerankerClient({ baseUrl, apiKey, model })` for the target of the `reranker` role instead.
-3. In the model settings, choose a rerank model for the `reranker` role.
 
 ## Replacing a service's own text redaction
 
