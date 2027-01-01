@@ -22,7 +22,7 @@ npx af-verify gallery --url <base-url> [--out <dir>] [--routes <paths>] [--viewp
 - `--url <base-url>` — Run live HTTP/MCP contract checks against a running service (`/api/health`, `/api/ready`, `/api/mcp`).
 - `--skip <names>` — Comma-separated checks to skip (`tsc`, `eslint`, `test`, `build`, `scrub`, `tool-prefix`, `supplied`, `oidc-roles`, `settings-sections`, `model-roles`, `agent-surfaces`, `http`, `mcp-events`, `ui`, `contract`, `repo`).
 - `--only <names>` — Run only the specified checks (overrides `--skip`).
-- `--checks <names>` — Enable opt-in checks (`adapters`, `shell`, `alignment`, `db`, `walk`).
+- `--checks <names>` — Enable opt-in checks (`adapters`, `shell`, `alignment`, `db`, `walk`, `standalone`).
 - `--alignment` — Check `@agent-fabric/core/contract` capability alignment (uses `af-verify.json` `alignment` answers).
 - `--report <file>` — Write the alignment report JSON to `<file>` (used with `--alignment`).
 - `--strict-adapters` — Fail the `adapters` check on R01-R25 copy, own `scrypt` and own session store findings instead of warning (default).
@@ -125,6 +125,8 @@ Only an approved exception leaves a role out:
 An exception for a role that is declared, or for an unknown id, fails.
 
 ## Walk
+
+`af-verify --only standalone <dir>` starts the built service with no PostgreSQL, Redis or peer settings and requires `/api/ready` to answer `ready`. Guide: [docs/adoption/standalone.md](https://github.com/jimbothigpen/af-core/blob/main/docs/adoption/standalone.md).
 
 `af-verify --only walk --local <dir>` or `--url <base-url> --cookie-file <file> [--write]` goes through a service in a real browser (needs `playwright-core`). Steps: [docs/adoption/walk.md](https://github.com/jimbothigpen/af-core/blob/main/docs/adoption/walk.md).
 
