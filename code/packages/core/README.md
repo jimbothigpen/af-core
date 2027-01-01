@@ -376,6 +376,8 @@ For OpenAPI, combine `buildAssistantOpenApiRoutes()` with the `actions` routes o
 
 ### Both agents in one call
 
+Upgrading a service: [from 0.4.27 to the next release](../../../docs/adoption/upgrade-0.4.27-to-next.md).
+
 `createServiceAgents` wires the settings agent and the data agent. Beyond its db,
 settings, auth and audit objects a service declares only `tools` and `knowledge`:
 

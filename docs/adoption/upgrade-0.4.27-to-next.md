@@ -1,0 +1,177 @@
+# Upgrading from 0.4.27 to the next release
+
+The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents.
+
+The example is `code/template`: `src/lib/assistant.ts`, `src/lib/examples.ts`, `src/lib/models.ts` and the routes under `src/app`.
+
+Follow the steps in order.
+
+## 1. Update the packages
+
+Install `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` at the same version, the next release. The `supplied` check fails on different versions.
+
+Run core migrations before the first request. The agents keep pending actions in `af_agent_decisions`.
+
+## 2. Define the rights
+
+The data agent works only as far as the caller may. Rights are `<service>:<area>:<verb>`, with the service name without `af-`.
+
+| Caller | Needs |
+| --- | --- |
+| Any use of the data agent | `<service>:data:read` |
+| A tool | the right the tool declares |
+| Settings messages | the right to configure (`<service>:config:write` or the role `admin`) |
+
+The role `admin` covers every right. Core does not give signed-in people data rights: the function passed as `auth.authorize` returns them. The template adds `template:data:read`, `write` and `delete` to a session actor and leaves an API key with its own scopes. List the scopes where the service publishes them (`TEMPLATE_SCOPES` in `src/lib/capabilities.ts`).
+
+## 3. Declare tools and knowledge
+
+- `tools` is a list of `AgentTool`: `name`, `description`, `inputSchema` (Zod), `right`, `execute`, and optionally `readOnly` and `destructive`. `execute` gets the `tenantId` of the caller in its second argument; use it.
+- A tool with the right verb `delete`, or with `destructive: true`, runs only after the person who asked confirms it. Mark other writes `destructive: true` when they need that too.
+- `knowledge` is a list of `AgentSkill` (`name`, `description`, `body` in Markdown). It is optional.
+
+`createServiceAgents` throws `DataAgentToolError` for:
+
+- a tool without a `right`, or with a right of another service;
+- a right in the `config`, `keys`, `rights` or `admin` area;
+- the tool names `list_settings`, `read_setting` and `propose_config_diff`;
+- a write or delete tool marked `readOnly`.
+
+In af-keys no tool may create keys or change rights. Core judges the declared right only.
+
+```ts
+import type { AgentSkill, AgentTool } from '@agent-fabric/core/agent';
+import { z } from 'zod';
+
+declare function listNotes(tenantId: string): Promise<unknown>;
+declare function deleteNote(tenantId: string, id: string): Promise<unknown>;
+
+export const tools: readonly AgentTool[] = [
+  {
+    name: 'wiki_list_notes',
+    description: 'Lists the newest notes with their ids.',
+    right: 'wiki:data:read',
+    readOnly: true,
+    inputSchema: z.object({}).strict(),
+    execute: (_args, { tenantId }) => listNotes(tenantId),
+  },
+  {
+    name: 'wiki_delete_note',
+    description: 'Deletes one note by its id.',
+    right: 'wiki:data:delete',
+    inputSchema: z.object({ id: z.string().uuid() }).strict(),
+    execute: (args, { tenantId }) => deleteNote(tenantId, (args as { id: string }).id),
+  },
+];
+
+export const knowledge: readonly AgentSkill[] = [
+  { name: 'notes', description: 'What a note is.', body: '# Notes\n\nList the notes to find an id before you delete one.' },
+];
+```
+
+## 4. Declare the model settings
+
+Both agents use the model of the role `agent`.
+
+Without the `modelRoles` option, `createServiceAgents` reads that role from the settings saved in `db`, then from `AF_<SERVICE>_ROLE_AGENT`, and reaches the model with `OPENAI_BASE_URL` and `OPENAI_API_KEY`. It skips a saved target that names a provider.
+
+A service with the Providers section saves such targets, so it passes `modelRoles`, an object with `resolveRole(role)`. As in `code/template/src/lib/models.ts`:
+
+1. Create a `ConfigManager` on `createDbConfigStore(db)` with encryption for the provider keys (`APP_ENCRYPTION_KEY`).
+2. Create a `ModelRegistry` on `createConfigManagerProviderStore(manager)`, and the roles with `defineModelRoles(service, { env, settings: manager })` from `@agent-fabric/core/ai`.
+3. Serve `/api/providers` with `createProviderRoutes`, and `/api/model-roles` and `/api/model-roles/test` with `createModelRoleRoutes` (`@agent-fabric/models`).
+4. Pass a `resolveRole` that calls `roles.resolveRole` and builds the model of the saved provider (`toChatModel`).
+5. Before each request, load what was saved since the last one: `manager.load()`, `registry.reload()`, `roles.invalidate()`.
+
+The settings page has the `providers`, `modelRoles` and `agents` parts of `standardSettingsSections`, as [0.4.27](./upgrade-0.4.26-to-0.4.27.md) requires.
+
+## 5. Mount the agents
+
+Replace the service's own wiring of `createAssistantRoutes` and `createAgentDefinitionRoutes` with one `createServiceAgents`:
+
+```ts
+import {
+  createServiceAgents,
+  type AgentSkill,
+  type AgentTool,
+  type ServiceAgentsOptions,
+} from '@agent-fabric/core/agent';
+import { createDbAuditStore, type DbClient } from '@agent-fabric/core/db';
+
+declare const db: DbClient;
+declare const tools: readonly AgentTool[];
+declare const knowledge: readonly AgentSkill[];
+declare const settings: ServiceAgentsOptions['settings']; // { schema, manager }
+declare const auth: ServiceAgentsOptions['auth']; // { authorize, csrf }
+declare const modelRoles: ServiceAgentsOptions['modelRoles'];
+
+export const agents = createServiceAgents({
+  service: 'af-wiki',
+  tools,
+  knowledge,
+  db,
+  settings,
+  auth,
+  audit: createDbAuditStore(db),
+  modelRoles,
+});
+```
+
+Optional: `env`, `publicUrl` (the base URL in the agent card; else `PUBLIC_URL`, else the origin of the request) and `onError`.
+
+Each property of the result is a handler taking a `Request`. In Next.js, each route file exports the methods below and calls the handler:
+
+| Route file under `src/app` | Methods | Handler |
+| --- | --- | --- |
+| `api/assistant/[...path]/route.ts` | `POST` | `assistant` |
+| `api/agents/[[...key]]/route.ts` | `GET`, `PATCH` | `agents` |
+| `api/v1/chat/completions/route.ts` | `POST` | `chatCompletions` |
+| `api/v1/models/route.ts` | `GET` | `models` |
+| `api/ag-ui/route.ts` | `GET`, `POST` | `agui` |
+| `api/a2a/route.ts` | `POST` | `a2a` |
+| `.well-known/agent-card.json/route.ts` | `GET` | `agentCard` |
+
+Every exported request method of a protocol route has to use the handler. Remove the service's own code at these addresses. `createServiceAgents` does not serve `/api/ag-ui/{mode}`; keep `createAgUiHandler` for it.
+
+The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They have no rate limit or audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](../../code/packages/core/README.md#both-agents-in-one-call).
+
+## 6. Show the Assistant to everyone
+
+- `ServiceShell` now shows the Assistant link to every signed-in person.
+- The `/assistant` page renders `AssistantPage` inside `AuthGate`. The page is no longer only for administrators and shows pending data actions with Confirm and Reject.
+- `AssistantPage` needs `createAssistantEntryRoutes` or `createServiceAgents` at its `basePath` (default `/api/assistant`). With only `createAssistantRoutes`, people who may not configure are refused.
+- A message goes to the settings agent when the person may configure and it contains "setting", "config", "configure" or "configuration", or names a setting by its full key. Every other message goes to the data agent.
+
+## 7. Describe the addresses in OpenAPI
+
+Add the routes as `code/template/src/app/api/openapi.json/route.ts` does: `buildAssistantOpenApiRoutes()`, `buildAgentDefinitionOpenApiRoutes()`, the `/actions/` routes of `buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' })`, and entries for the protocol, A2A and agent card addresses.
+
+## 8. Update `af-verify.json`
+
+For a service that runs `af-verify --alignment`:
+
+- `createServiceAgents` counts as a use of `a2a-server`, `protocol-handlers`, `agent-runner` and `agent-sse`. Remove their `alignment.noPlace` entries; an entry that is in use fails.
+- The catalogue has a new entry, `data-agent`. `createServiceAgents` uses it.
+
+To leave an address out, get the operator's approval and add it to `agentSurfaces.exceptions` with `id`, `reason` and `approvedBy`. The ids are `settingsAgent`, `dataAgent`, `chatCompletions`, `models`, `agui`, `a2a` and `agentCard`. An exception for something that is not missing fails. `alignment.noPlace` leaves nothing out here.
+
+## 9. Run `af-verify`
+
+```bash
+npx af-verify .
+npx af-verify --only agent-surfaces,settings-sections,local-state,repo .
+```
+
+| Check | Since 0.4.27 | What fails |
+| --- | --- | --- |
+| `agent-surfaces` | new, runs by default | a service with a web interface on core that does not serve one of the addresses in step 5 with core's handlers. See the [service standard](./service-standard.md#agents-and-protocol-addresses). |
+| `repo`, rule 9 (`--strict-repo`) | stricter | a protocol route that imports a core handler without using it, or answers one of its request methods itself. Handlers of `createServiceAgents` are accepted, directly or through a local module. |
+| `settings-sections`, `modelRoles` | unchanged | a missing Models section or `/api/model-roles` route. There is no separate check named `model-roles`. |
+| `local-state` | unchanged | a `VOLUME` line in a Dockerfile, or `AF_TEST_ALLOW_LOCAL_STATE` in a Dockerfile, compose file, service spec or env example. See [no persistent disk](./upgrade-no-persistent-disk.md). |
+
+## 10. Try it
+
+1. Sign in as a person who is not an administrator and open `/assistant`.
+2. Ask for something that a read tool answers.
+3. Ask for a delete: a card with Confirm and Reject appears, and nothing changes before Confirm.
+4. Call `GET /api/v1/models` with an API key that has `<service>:data:read`: it lists `<service>-assistant`.

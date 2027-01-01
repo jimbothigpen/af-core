@@ -19,6 +19,8 @@
 - **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` also scan the repository root, and rule 11 accepts the CI workflow only at the repository root.
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values, keeping the HTTP status only.
 - **Non-breaking** (`@agent-fabric/core`): an empty `REDIS_PASSWORD` or `REDIS_SENTINEL_PASSWORD` is read as unset, so login keeps denying when that Redis is down instead of counting per process. A standalone Redis setting with only a `port` is accepted as localhost on that port, by the settings save and test and by the guarded cache.
+Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0.4.27-to-next.md).
+
 ### Changed
 
 - **Breaking** (`@agent-fabric/verify`): the new default check `agent-surfaces` fails a service with a web interface on core that does not serve the Assistant with the settings and data agents, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and the agent card with core's handlers (`createServiceAgents`, or the same handlers taken from core directly). Mount them, or add an operator-approved exception to `agentSurfaces.exceptions` in `af-verify.json`.
