@@ -41,7 +41,7 @@ describe('local-state', () => {
       Dockerfile: `FROM x\n# VOLUME /data\n# ${FLAG}=true\nRUN echo VOLUME\n`,
       'test/fixtures/Dockerfile': 'FROM x\nVOLUME /data\n',
       'compose.yaml': `services:\n  db:\n    volumes:\n      - pg:/var/lib/postgresql/data\n# ${FLAG}\nvolumes:\n  pg:\n`,
-      '.github/workflows/ci.yml': `env:\n  ${FLAG}: "true"\n`,
+      '.github/dependabot.yml': `env:\n  ${FLAG}: "true"\n`,
     })).toEqual([]);
   });
 
@@ -54,6 +54,37 @@ describe('local-state', () => {
     ['.env.example', `PORT=1\n${FLAG}=true\n`],
   ])('fails when %s sets the test switch', (file, content) => {
     expect(found({ [file]: content })).toEqual([`${file}:2`]);
+  });
+
+  it.each<[string, string]>([
+    ['.env', `PORT=1\n${FLAG}=true\n`],
+    ['.env.production', `PORT=1\n${FLAG}_FILE=/run/secrets/x\n`],
+    ['docker/entrypoint.sh', `#!/bin/sh\nexport ${FLAG}=true\n`],
+    ['.github/workflows/deploy.yml', `env:\n  ${FLAG}: 'true'\n`],
+    ['compose.yaml', `environment:\n  - ${FLAG}=true\n`],
+    ['k8s/deploy.yaml', `env:\n  - name: ${FLAG}\n    value: "true"\n`],
+    ['k8s/deploy.json', `{"env": [\n  {"name": "${FLAG}", "value": "true"}\n]}\n`],
+    ['deploy/env.json', `{\n  "${FLAG}": "true"\n}\n`],
+    ['render.yaml', `envVars:\n  - key: ${FLAG}\n    value: true\n`],
+    ['Dockerfile', `FROM x\nENV ${FLAG} true\n`],
+    ['package.json', `{"scripts": {\n  "start": "${FLAG}=true node server.js"}}\n`],
+    ['deploy/app.toml', `[env]\n${FLAG} = "true"\n`],
+  ])('finds the switch set in %s', (file, content) => {
+    expect(found({ [file]: content })).toEqual([`${file}:2`]);
+  });
+
+  it.each<[string, string]>([
+    ['settings.json', `{\n  "description": "${FLAG} is for tests only"\n}\n`],
+    ['openapi.json', `{"description": "Never set ${FLAG}=true in a deployment"}\n`],
+    ['docs.yaml', `description: Never set ${FLAG}=true in a deployment\n`],
+    ['docs.yml', `description: >\n  Never set\n  ${FLAG}=true here\n`],
+    ['names.json', `{"names": [\n  "${FLAG}",\n  "${FLAG}_FILE"\n]}\n`],
+    ['names.yaml', `names:\n  - ${FLAG}\n  - ${FLAG}_FILE\n`],
+    ['compose.yaml', `# - ${FLAG}=true\nenvironment:\n  - PORT=1 # not ${FLAG}=true\n`],
+    ['.env', `# ${FLAG}=true\n`],
+    ['start.sh', `# export ${FLAG}=true\nif [ "\${${FLAG}:-}" = true ]; then exit 1; fi\nunset ${FLAG}\n`],
+  ])('passes %s, which does not set the switch', (file, content) => {
+    expect(found({ [file]: content })).toEqual([]);
   });
 
   it('runs by default', async () => {
