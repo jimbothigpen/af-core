@@ -488,7 +488,7 @@ export async function handleDataAgentChat(
                 id: spec.id,
                 expiresAt: expiresAt.toISOString(),
                 tool: spec.tool,
-                args: spec.args,
+                args: redactSensitiveFields(spec.args),
               }),
             };
           }
