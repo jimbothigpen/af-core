@@ -25,7 +25,6 @@
       "telemetry-traces": "The service does not emit OpenTelemetry trace spans.",
       "secret-store": "The service does not store or resolve externalized secrets via OpenBao or SQL.",
       "secret-token": "The service or standalone proxy does not sign or verify HMAC tokens or payloads.",
-      "ai-fallback": "The service does not fail over across multiple LLM targets.",
       "embeddings": "The service stores no vectors and compares none.",
       "text-chunking": "The service does not count tokens or split text into chunks.",
       "agent-run-files": "The service does not read or write agent run-folder files.",

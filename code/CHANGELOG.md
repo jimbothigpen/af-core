@@ -23,6 +23,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Changed
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback`: its agents call the model of the role `agent` through `createFallbackLLM`, over the saved targets a model can be built for. Remove an `alignment.noPlace` entry for `ai-fallback`.
 - **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` counts an import as a use only when the file reads the imported name; an import the file never reads is dead code and answers nothing.
 - **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --alignment` counts `db-pagination` as used when a service mounts core's API key or audit routes, and `webhook-delivery` as used when a service configures `createMcpHandler` event webhooks (`eventOptions.webhooks`). Neither needs an import or a sender of its own.
 - **Non-breaking** (`@agent-fabric/core`): catalogue entry `includedIn` names now also match imports from `@agent-fabric/models`. `in-memory-rate-limiter`, `bootstrap-config` and `reranking` are answered as used by a service that reads `createRateLimiter`, `createDbInfraStore` or `rerankDocuments`.

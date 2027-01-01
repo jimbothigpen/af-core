@@ -75,6 +75,10 @@ Both agents use the model of the role `agent`.
 
 Without the `modelRoles` option, `createServiceAgents` reads that role from the settings saved in `db`, then from `AF_<SERVICE>_ROLE_AGENT`, and reaches the model with `OPENAI_BASE_URL` and `OPENAI_API_KEY`. It skips a saved target that names a provider.
 
+The agents call the role through `createFallbackLLM`: when a model call fails or passes the `timeoutMs` of its target, the same call goes to the next saved target. Only the model call is repeated, so a tool that already ran does not run again. To use this, save more than one target for the role, for example `AF_WIKI_ROLE_AGENT='first-model, second-model'`. With your own `modelRoles`, return the model of `roles.resolveRole` (a catalogue of `defineModelRoles`), which holds all targets; a model built from the first target alone has no fallback.
+
+`af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback`. Remove an `alignment.noPlace` entry for it.
+
 A service with the Providers section saves such targets, so it passes `modelRoles`, an object with `resolveRole(role)`. As in `code/template/src/lib/models.ts`:
 
 1. Create a `ConfigManager` on `createDbConfigStore(db)` with encryption for the provider keys (`APP_ENCRYPTION_KEY`).

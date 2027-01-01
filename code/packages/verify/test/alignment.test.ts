@@ -1123,17 +1123,24 @@ describe('rights and audit contract used through core', () => {
     expect(state(report, rights.id)).toBe('used');
   });
 
-  it.each(['a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse'])(
+  it.each(['a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse', 'ai-fallback'])(
     'counts createServiceAgents as a use of %s', (id) => {
       const dir = service({ 'src/x.ts': "import { createServiceAgents } from '@agent-fabric/core/agent';\ncreateServiceAgents({} as never);" });
       const report = checkAlignment(dir, [catalogue.find((item) => item.id === id)!]);
       expect(state(report, id)).toBe('used');
     });
 
+  it('does not count another createServiceAgents as a use of ai-fallback', () => {
+    const dir = service({ 'src/x.ts': "import { createServiceAgents } from './own';\ncreateServiceAgents();" });
+    const report = checkAlignment(dir, [catalogue.find((item) => item.id === 'ai-fallback')!]);
+    expect(state(report, 'ai-fallback')).toBe('unanswered');
+  });
+
   it('is answered in af-template', () => {
     const dir = fileURLToPath(new URL('../../../template', import.meta.url));
     const report = checkAlignment(dir, catalogue);
     expect(state(report, rights.id)).toBe('used');
+    expect(state(report, 'ai-fallback')).toBe('used');
     const configured = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as {
       alignment: { noPlace: Record<string, string> };
     };
