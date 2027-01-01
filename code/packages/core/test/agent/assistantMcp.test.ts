@@ -314,7 +314,7 @@ describe('Assistant with saved MCP servers', () => {
       expect(errors).toEqual([]);
     });
 
-    it.each(['create_page', 'update_page'])('holds %s for confirmation beside saved MCP tools and shows redacted targets and values', async (name) => {
+    it.each(['create_page', 'update_page'])('holds %s for confirmation beside saved MCP tools and shows the target and value with secrets redacted', async (name) => {
       await registry.insert(server());
       const written: unknown[] = [];
       const args = { id: 'p1', text: 'replacement', host: '192.0.2.10', apiKey: 'not-a-real-key' };
@@ -337,6 +337,9 @@ describe('Assistant with saved MCP servers', () => {
       expect(written).toEqual([]);
       const pending = events.find((event) => event.type === 'pending_action')!;
       expect(pending).toMatchObject({ tool: name, args: { ...args, apiKey: '[REDACTED]' } });
+      expect(JSON.stringify(pending.args)).toContain('id');
+      expect(JSON.stringify(pending.args)).toContain('replacement');
+      expect(JSON.stringify(pending.args)).not.toContain('not-a-real-key');
       const confirm = await route(new Request(`${BASE}/actions/${String(pending.id)}/confirm`, {
         method: 'POST', headers: { authorization: 'Bearer alice' },
       }));
