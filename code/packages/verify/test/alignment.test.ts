@@ -698,15 +698,14 @@ describe('command line', () => {
     expect(report.errors.some((err) => err.includes('noPlace "body-limit" has an own version'))).toBe(true);
   });
 
-  it('allows noPlace for body-limit when only test or response calls read bodies', () => {
+  it('allows body-limit to be not-applicable when only test or response calls read bodies', () => {
     const bodyLimit = catalogue.find((item) => item.id === 'body-limit')!;
     const dir = service({
-      ...config({ noPlace: { 'body-limit': 'delegated to core handlers' } }),
       'src/client.ts': 'export async function load() { const response = await fetch("/api/x"); return response.json(); }',
       'test/route.test.ts': 'export async function check(req: Request) { return req.json(); }',
     });
-    const report = checkAlignment(dir, [bodyLimit], undefined, ['body-limit']);
-    expect(state(report, 'body-limit')).toBe('no-place');
+    const report = checkAlignment(dir, [bodyLimit]);
+    expect(state(report, 'body-limit')).toBe('not-applicable');
     expect(report.errors).toEqual([]);
   });
 });

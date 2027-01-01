@@ -1220,6 +1220,22 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /^(?:mkdtempSync|tmpdir)$/.test(callee(node) ?? '') &&
     /['"`][^'"`]*\.(?:sqlite3?|db)['"`]|new\s+Database\s*\(/.test(node.getSourceFile().text) &&
     !node.getSourceFile().text.includes('@agent-fabric/core/testing')),
+  'hand-written next.config.mjs defaults and security header rules': nodes((node) =>
+    /(?:^|\/)next\.config\.[cm]?[jt]s$/.test(node.getSourceFile().fileName) &&
+    getTs().isPropertyAssignment(node) &&
+    /^(?:headers|poweredByHeader|images|reactStrictMode)$/.test(node.name.getText()) &&
+    !node.getSourceFile().text.includes('@agent-fabric/core/next/config')),
+  'hand-written pathname matching': nodes((node) =>
+    /(?:^|\/)(?:app\/.*\/route|pages\/api\/.*|server|router)\.[cm]?[jt]sx?$/.test(node.getSourceFile().fileName) &&
+    getTs().isBinaryExpression(node) &&
+    /(?:pathname|url\.pathname)/.test(node.left.getText())),
+  'custom request validation wrappers': nodes((node) =>
+    /(?:parse|validate)(?:Body|Query|Request)/i.test(surroundingFunction(node)) &&
+    /\.safeParse$/.test(callee(node) ?? '')),
+  'custom idempotency_keys tables': strings(/\bidempotency_keys?\b/i),
+  'custom setInterval task loops': calls(/^setInterval$/),
+  'ad-hoc in-memory job queues': nodes((node) =>
+    getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1273,6 +1289,14 @@ const WORK_RULE_IDS = new Set<string>([
   'secret-encryption',
   'bootstrap-config',
   'test-helpers',
+  'next-config',
+  'body-limit',
+  'ui-gate',
+  'capabilities-endpoint',
+  'openapi-spec',
+  'route-table',
+  'idempotency',
+  'background-jobs',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */

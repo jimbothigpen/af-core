@@ -183,3 +183,24 @@ it('detects own work or marks not-applicable for ui group 2, config, testing (8 
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for ops-* group (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['next-config', { 'next.config.mjs': 'export default { poweredByHeader: false };' }],
+    ['body-limit', { 'src/route.ts': 'export async function POST(req: Request) { return Response.json(await req.json()); }' }],
+    ['ui-gate', { 'src/gate.ts': 'export const on = process.env.AF_UI_ENABLED === "true";' }],
+    ['capabilities-endpoint', { 'src/app/api/capabilities/route.ts': 'export async function GET() { return Response.json({}); }' }],
+    ['openapi-spec', { 'public/openapi.json': '{"openapi":"3.1.0","paths":{}}' }],
+    ['route-table', { 'src/server.ts': 'export function handle(url: URL) { if (url.pathname === "/x") return 1; return 0; }' }],
+    ['idempotency', { 'src/idem.ts': 'export const tbl = "idempotency_keys";' }],
+    ['background-jobs', { 'src/jobs.ts': 'export function start() { setInterval(() => {}, 1000); }' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});
