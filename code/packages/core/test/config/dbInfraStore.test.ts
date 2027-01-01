@@ -182,6 +182,64 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       writeFileSync(file, JSON.stringify({ redis: { db: 2 } }));
       expect((await store.saved()).redis).toMatchObject({ db: 2 });
     });
+
+    it('refuses to save when bootstrap.json has bad JSON and logs cause without secrets', async () => {
+      const badJson = '{"redis":{"password":"super-secret-value"}';
+      writeFileSync(file, badJson);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(create().save({ redis: { ...fromEnv().redis, db: 9 } })).rejects.toThrow(/bootstrap\.json/i);
+        expect(warn).toHaveBeenCalledOnce();
+        const message = warn.mock.calls[0]!.join(' ');
+        expect(message).toMatch(/invalid JSON/i);
+        expect(message).not.toContain('super-secret-value');
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await rows()).toEqual([]);
+      expect(readFileSync(file, 'utf8')).toBe(badJson);
+
+      writeFileSync(file, JSON.stringify({ redis: { db: 2 } }));
+      expect((await create().saved()).redis).toMatchObject({ db: 2 });
+    });
+
+    it('refuses to save when bootstrap.json cannot be decrypted with the current key', async () => {
+      const content = JSON.stringify({
+        redis: {
+          url: 'redis://from-file:6379',
+          password: encryptSecret('file-password', { env: { APP_ENCRYPTION_KEY: OTHER_KEY } }),
+        },
+      });
+      writeFileSync(file, content);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(create().save({ redis: { ...fromEnv().redis, db: 9 } })).rejects.toThrow(/bootstrap\.json/i);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(warn.mock.calls[0]!.join(' ')).not.toContain('file-password');
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await rows()).toEqual([]);
+      expect(readFileSync(file, 'utf8')).toBe(content);
+    });
+
+    it('saves normally when bootstrap.json is missing', async () => {
+      expect(readdirSync(dir)).toEqual([]);
+      await create().save({ redis: { ...fromEnv().redis, db: 3 } });
+      expect((await create().saved()).redis).toMatchObject({ db: 3 });
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('allows saving a section already in the database even when bootstrap.json is unreadable, while refusing unsaved sections', async () => {
+      await create().save({ redis: { ...fromEnv().redis, db: 4 } });
+      writeFileSync(file, '{ not json');
+      await create().save({ redis: { ...fromEnv().redis, db: 5 } });
+      expect((await create().saved()).redis).toMatchObject({ db: 5 });
+
+      await expect(create().save({ s3: { ...fromEnv().s3, bucket: 'new' } })).rejects.toThrow(/bootstrap\.json/i);
+      expect((await rows()).map((row) => row.key)).toEqual(['infra_settings.redis']);
+      expect(readFileSync(file, 'utf8')).toBe('{ not json');
+    });
   });
 }
 
