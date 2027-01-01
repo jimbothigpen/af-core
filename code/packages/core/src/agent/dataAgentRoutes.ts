@@ -20,6 +20,7 @@ import { isPlainObject } from '../auth/util.js';
 import type { DbClient } from '../db/client.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
+import { redactSensitiveFields } from '../ops/logger.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
@@ -643,6 +644,8 @@ async function handleConfirm(request: Request, id: string, options: DataAgentRou
     }
     await recordDecision(options, actor, row.id, 'confirm', {
       tool: action.tool,
+      // Redacted here because an audit function gets the entry as it is.
+      args: redactSensitiveFields(action.args),
       ok: confirmed.ok,
       ...(confirmed.error !== undefined ? { error: confirmed.error } : {}),
     });
