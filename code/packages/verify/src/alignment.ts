@@ -181,10 +181,36 @@ function membersOf(binding: ts.BindingName, scope: ts.Node): Array<{ name: strin
   return found;
 }
 
-/** Runtime imports of one file; type-only imports load nothing. */
+/** True when an identifier only names a declaration, a property or a label, so it reads nothing. */
+function onlyNames(node: ts.Identifier): boolean {
+  const t = getTs();
+  const parent = node.parent;
+  if (t.isImportSpecifier(parent) || t.isImportClause(parent) || t.isNamespaceImport(parent) ||
+    t.isImportEqualsDeclaration(parent) || t.isBindingElement(parent)) return true;
+  if (t.isExportSpecifier(parent)) return (parent.propertyName ?? parent.name) !== node;
+  if (t.isQualifiedName(parent)) return parent.right === node;
+  if (t.isBreakStatement(parent) || t.isContinueStatement(parent) || t.isLabeledStatement(parent)) return true;
+  if ('name' in parent && (parent as ts.NamedDeclaration).name === node) {
+    return !t.isShorthandPropertyAssignment(parent);
+  }
+  return false;
+}
+
+/** The local names a file reads; an import of a name it never reads is dead code. */
+function readNames(ast: ts.SourceFile): Set<string> {
+  const t = getTs();
+  const found = new Set<string>();
+  walkNodes(ast, (node) => {
+    if (t.isIdentifier(node) && !onlyNames(node)) found.add(node.text);
+  });
+  return found;
+}
+
+/** Runtime imports of one file; type-only imports load nothing, and neither do imports nothing reads. */
 export function importsOf({ ast }: Source): Imported[] {
   const t = getTs();
   const found: Imported[] = [];
+  const read = readNames(ast);
   walkNodes(ast, (node) => {
     const add = (module: string, name: string | undefined, at: ts.Node = node): void => {
       found.push({ module, ...(name === undefined ? {} : { name }), line: lineOf(at) });
@@ -198,7 +224,9 @@ export function importsOf({ ast }: Source): Imported[] {
         const values = bindings.elements.filter((element) => !element.isTypeOnly);
         if (values.length === 0 && bindings.elements.length > 0 && !clause.name) return;
         add(module, undefined);
-        for (const element of values) add(module, (element.propertyName ?? element.name).text);
+        for (const element of values) {
+          if (read.has(element.name.text)) add(module, (element.propertyName ?? element.name).text);
+        }
       } else {
         add(module, undefined);
         if (bindings) for (const member of membersOf(bindings.name, ast)) add(module, member.name, member.node);
@@ -1128,9 +1156,12 @@ function localFile(from: string, module: string, files: ReadonlySet<string>): st
   return undefined;
 }
 
+/** The packages the catalogue describes. */
+const FABRIC_MODULE_RE = /^@agent-fabric\/(?:core|models)(?:\/|$)/;
+
 const takes = (entry: CatalogueEntry, item: Imported): boolean =>
   item.name !== undefined && ((entry.exports[item.module]?.includes(item.name) ?? false) ||
-    (item.module.startsWith('@agent-fabric/core/') && (entry.includedIn?.includes(item.name) ?? false)));
+    (FABRIC_MODULE_RE.test(item.module) && (entry.includedIn?.includes(item.name) ?? false)));
 
 function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));

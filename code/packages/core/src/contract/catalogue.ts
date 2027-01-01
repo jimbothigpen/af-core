@@ -381,6 +381,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reads an existing bootstrap config file itself; createDbInfraStore already imports it. Nothing writes one.',
     replaces: ['custom bootstrap config file readers and writers', 'saved settings in a file or on a volume'],
     required: false,
+    includedIn: ['createDbInfraStore'],
   }),
 
   // ── contract ──────────────────────────────────────────────────────────────
@@ -696,6 +697,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service rate-limits requests in-process without Redis.',
     replaces: ['rate-limiter-flexible (memory)', 'Map<string, number[]> rate limiters'],
     required: false,
+    includedIn: ['createRateLimiter'],
   }),
 
   // ── mcp ───────────────────────────────────────────────────────────────────
@@ -1359,6 +1361,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reranks retrieved documents.',
     replaces: ['custom /rerank fetch wrappers'],
     required: false,
+    includedIn: ['rerankDocuments'],
   }),
   entry({
     id: 'text-chunking',

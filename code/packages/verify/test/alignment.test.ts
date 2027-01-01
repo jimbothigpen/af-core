@@ -80,6 +80,7 @@ describe('state used', () => {
         import { use_a, use_b as other } from '@agent-fabric/core/db';
         import * as db from '@agent-fabric/core/db';
         export { use_d } from '@agent-fabric/core/db';
+        export const read = [use_a, other];
         db.use_c();
         export async function load() {
           const { use_e } = await import('@agent-fabric/core/db');
@@ -105,8 +106,8 @@ describe('state used', () => {
 
   it('counts tests and scripts for what is made for them', () => {
     const dir = service({
-      'test/x.test.ts': `import { use_helpers } from '@agent-fabric/core/testing';`,
-      'scripts/icons.mjs': `import { use_icons } from '@agent-fabric/core/icons';`,
+      'test/x.test.ts': `import { use_helpers } from '@agent-fabric/core/testing';\nvoid use_helpers;`,
+      'scripts/icons.mjs': `import { use_icons } from '@agent-fabric/core/icons';\nvoid use_icons;`,
     });
     const report = checkAlignment(dir, [
       entry('helpers', { area: 'testing', exports: { '@agent-fabric/core/testing': ['use_helpers'] } }),
@@ -818,9 +819,9 @@ describe('parts that ServiceDocument and ServiceShell bring along', () => {
       const report = checkAlignment(service({ 'src/layout.tsx': code }), picked);
       return ['ui-theme', 'suite-icons'].map((id) => state(report, id));
     };
-    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';`)).toEqual(['used', 'unanswered']);
-    expect(states(`import { ServiceShell } from '@agent-fabric/core/next';`)).toEqual(['used', 'used']);
-    expect(states(`import { ServiceShell } from './shell';`)).toEqual(['unanswered', 'unanswered']);
+    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';\nexport const doc = ServiceDocument;`)).toEqual(['used', 'unanswered']);
+    expect(states(`import { ServiceShell } from '@agent-fabric/core/next';\nexport const shell = ServiceShell;`)).toEqual(['used', 'used']);
+    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['unanswered', 'unanswered']);
   });
 });
 
@@ -1135,7 +1136,13 @@ describe('rights and audit contract used through core', () => {
     const refused = noPlace.filter((id) => id !== 'ui-oauth-consent');
     expect(report.errors).toHaveLength(refused.length);
     const text = report.errors.join('\n');
-    for (const id of refused) expect(text).toContain(`noPlace "${id}" is not on the reviewed allow-list`);
+    // Three answers the template keeps, although core's part is what the template imports and calls.
+    const inUse = ['bootstrap-config', 'in-memory-rate-limiter', 'reranking'];
+    for (const id of refused) {
+      expect(text).toContain(inUse.includes(id)
+        ? `noPlace "${id}" is in use`
+        : `noPlace "${id}" is not on the reviewed allow-list`);
+    }
   });
 });
 
