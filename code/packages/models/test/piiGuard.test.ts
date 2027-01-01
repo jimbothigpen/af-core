@@ -64,6 +64,65 @@ describe('scrubPii', () => {
     warn.mockRestore();
   });
 
+  const savedRunner = (saved: unknown, fetchImpl: typeof fetch) => {
+    const roles = defineModelRoles('probe', { env: {}, settings: { get: () => JSON.stringify(saved) } });
+    return createRunner({ slot: roles.getSlot('pii_guard'), fetchImpl });
+  };
+  const malformed: Array<[string, unknown]> = [
+    ['a text', 'gateway::pii-1'],
+    ['an object', { modelKey: 'pii-1' }],
+    ['a number', 7],
+    ['null', null],
+    ['a list of texts', ['gateway::pii-1']],
+    ['a list of entries without modelKey', [{ model: 'pii-1' }, { modelKey: '  ' }]],
+    ['a list of null', [null]],
+  ];
+
+  it.each(malformed)('refuses when the saved targets are %s', async (_label, targets) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.fn();
+    const runner = savedRunner({ enabled: true, targets }, fetchMock as unknown as typeof fetch);
+
+    await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it.each(malformed)('passes degraded with saved failOpen=true when the saved targets are %s', async (_label, targets) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const runner = savedRunner({ enabled: true, targets, failOpen: true }, vi.fn() as unknown as typeof fetch);
+
+    expect(await scrubPii('sensitive text', runner)).toEqual({
+      text: 'sensitive text', redacted: false, entityTypes: [], degraded: true,
+    });
+    warn.mockRestore();
+  });
+
+  it.each([{ enabled: true, targets: [] }, { enabled: true }, { enabled: false, targets: [] }])(
+    'passes text through for the saved empty slot %j',
+    async (saved) => {
+      const runner = savedRunner(saved, vi.fn() as unknown as typeof fetch);
+
+      expect(await scrubPii('sensitive text', runner)).toMatchObject({ text: 'sensitive text', degraded: false });
+    },
+  );
+
+  it.each([null, 'gateway::other', { model: 'other' }])(
+    'uses the valid targets of a partly valid saved list with the entry %j',
+    async (invalid) => {
+      const fetchMock = vi.fn(async () =>
+        Response.json({ choices: [{ message: { content: '{"hadPii":false,"entityTypes":[]}' } }] }),
+      );
+      const runner = savedRunner(
+        { enabled: true, targets: [invalid, { modelKey: 'pii-1' }] },
+        fetchMock as unknown as typeof fetch,
+      );
+
+      expect(await scrubPii('sensitive text', runner)).toMatchObject({ degraded: false });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([undefined, false])('fails closed when all targets fail with failOpen=%s', async (failOpen) => {
     const fetchMock = vi.fn(async () => new Response('down', { status: 503 }));
     const runner = createRunner({
