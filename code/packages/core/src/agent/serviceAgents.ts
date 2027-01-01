@@ -25,6 +25,7 @@ import type { AssistantRouteAction } from './assistantRoutes.js';
 import { createDataAgent, dataAgentDefinition } from './dataAgent.js';
 import type { DataAgentRouteAction } from './dataAgentRoutes.js';
 import { createAgentDefinitionRoutes, type AgentDefinitionRouteAction } from './definitionRoutes.js';
+import type { ServiceA2aOptions } from './serviceA2a.js';
 import { createServiceProtocols } from './serviceProtocols.js';
 import { SETTINGS_AGENT_DEFINITION } from './settingsAgent.js';
 import type { AgentSkill, AgentTool } from './types.js';
@@ -85,6 +86,12 @@ export interface ServiceAgentsOptions {
    * (`SERVICE_VERSION`, `BUILD_VERSION`, else `package.json`), else `1.0.0`.
    */
   version?: string;
+  /**
+   * The service's own A2A skills and JSON-RPC methods at `/api/a2a`, beside the
+   * Assistant skill. Each declares the right it needs and is listed in the agent
+   * card. Throws at once for a name core already uses.
+   */
+  a2a?: ServiceA2aOptions;
   /**
    * Limit of the messages that reach a model, per actor, over the Assistant,
    * chat completions, AG-UI and A2A together; over it the answer is `429`.
@@ -186,6 +193,7 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
     csrf,
     publicUrl: options.publicUrl,
     version: options.version,
+    a2a: options.a2a,
     env,
     onError,
     beforeModelCall,

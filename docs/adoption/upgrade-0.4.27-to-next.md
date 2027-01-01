@@ -141,6 +141,58 @@ Every exported request method of a protocol route has to use the handler. Remove
 
 The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They share the rate limit above. They have no audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](../../code/packages/core/README.md#both-agents-in-one-call).
 
+### A service with its own A2A API
+
+A service whose `/api/a2a` is its own task API gives its skills and methods to `createServiceAgents` in the `a2a` option and removes its own handler. The Assistant skill stays.
+
+```ts
+import { A2A_JSONRPC_ERROR_CODES, A2aError } from '@agent-fabric/core/a2a';
+import { createServiceAgents, type ServiceA2aOptions, type ServiceAgentsOptions } from '@agent-fabric/core/agent';
+
+declare const options: ServiceAgentsOptions; // as above
+declare const queue: {
+  add(tenantId: string, title: string): Promise<string>;
+  get(tenantId: string, id: string): Promise<{ id: string; title: string } | undefined>;
+};
+
+const getTask: NonNullable<ServiceA2aOptions['methods']>[string] = {
+  description: 'Returns one task.',
+  right: 'wiki:tasks:read',
+  handler: async (params, { actor }) => {
+    const task = typeof params.id === 'string' ? await queue.get(actor.tenantId, params.id) : undefined;
+    if (!task) throw new A2aError(A2A_JSONRPC_ERROR_CODES.TASK_NOT_FOUND, 'No such task');
+    return task;
+  },
+};
+
+export const agents = createServiceAgents({
+  ...options,
+  a2a: {
+    skills: [
+      {
+        id: 'add-task',
+        name: 'Add a task',
+        description: 'Adds a task with the message text as its title.',
+        tags: ['tasks'],
+        right: 'wiki:tasks:write',
+        handler: async ({ text }, { actor }) => `Added ${await queue.add(actor.tenantId, text)}`,
+      },
+    ],
+    // `tasks/get` is this service's older name of the same method.
+    methods: { GetTask: getTask, 'tasks/get': getTask },
+  },
+});
+```
+
+- A caller picks a skill with `metadata.skillId` of `SendMessage` or `SendStreamingMessage`; without one the message goes to the Assistant. A skill answers a stream with its whole result at once.
+- `right` is a right of your service (`<service>:<thing>:<verb>` or `<service>:admin`). Core checks it before the handler; a caller without it gets `403`. It is all that skill or method asks for: `<service>:data:read` is not needed too.
+- The handler gets `actor` (`subject`, `tenantId`, `rights`; `['*']` for an administrator). Read and write only data of `actor.tenantId`. A method gets `params` as the caller sent them: check them.
+- Only an `A2aError` reaches the caller with its message and data. Any other error answers `Internal error` and goes to `onError`.
+- Set `usesModel: true` on a skill or method that calls a model: its calls then count against `rateLimit`. Other calls do not.
+- Every skill and method is listed in the agent card (a method with the tag `method`), whoever asks.
+- `createServiceAgents` throws at start for a skill or method named `assistant`, a method named `SendMessage`, `SendStreamingMessage` or `SubscribeToTask`, a name used twice, or a missing right.
+- `GET /api/a2a` answers `405` with core's handler. A route file that exports `GET` has to export `agents.a2a` for it too, not an answer of its own.
+
 ## 6. Show the Assistant to everyone
 
 - `ServiceShell` now shows the Assistant link to every signed-in person.

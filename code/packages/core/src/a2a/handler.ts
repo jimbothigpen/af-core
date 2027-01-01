@@ -9,6 +9,7 @@ import { json } from '../ops/response.js';
 import {
   A2A_JSONRPC_ERROR_CODES,
   A2aError,
+  isA2aError,
   type A2aAuditEvent,
   type A2aAuthContext,
   type A2aHandler,
@@ -300,9 +301,9 @@ function createSseResponse(
         await produce(send);
       } catch (err) {
         ok = false;
-        errorCode = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        errorCode = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
         errorMessage = err instanceof Error ? err.message : 'Internal error';
-        const clientMessage = err instanceof A2aError ? err.message : 'Internal error';
+        const clientMessage = isA2aError(err) ? err.message : 'Internal error';
         safeEnqueue(
           `data: ${JSON.stringify({
             jsonrpc: '2.0',
@@ -360,6 +361,16 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       throw new Error(`Duplicate A2A skill id: ${skill.id}`);
     }
     skillMap.set(skill.id, skill);
+  }
+
+  const methods = new Map(Object.entries(options.methods ?? {}));
+  const taskMethods = { GetTask: 'getTask', ListTasks: 'listTasks', CancelTask: 'cancelTask' } as const;
+  for (const name of methods.keys()) {
+    const answered =
+      Object.hasOwn(taskMethods, name) && options.tasks?.[taskMethods[name as keyof typeof taskMethods]] !== undefined;
+    if (answered || ['SendMessage', 'SendStreamingMessage', 'SubscribeToTask'].includes(name)) {
+      throw new Error(`A2A method is already answered: ${name}`);
+    }
   }
 
   const logger: ErrorLogger = options.logger ?? createLogger('af-a2a');
@@ -594,9 +605,9 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         });
         return jsonRpcResult(requestId, result);
       } catch (err) {
-        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-        const message = err instanceof A2aError ? err.message : 'Internal error';
-        if (!(err instanceof A2aError)) {
+        const code = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = isA2aError(err) ? err.message : 'Internal error';
+        if (!(isA2aError(err))) {
           logger.error('A2A skill handler failed', {
             skillId,
             error: err instanceof Error ? err.message : String(err),
@@ -614,7 +625,7 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
           errorCode: code,
           error: err instanceof Error ? err.message : String(err),
         });
-        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+        return jsonRpcError(requestId, code, message, 200, isA2aError(err) ? err.data : undefined);
       }
     }
 
@@ -678,8 +689,8 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       try {
         iterable = await subscribeToTask(paramsCheck.data, { ...baseContext, skillId: skillId ?? '' });
       } catch (err) {
-        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-        const message = err instanceof A2aError ? err.message : 'Internal error';
+        const code = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = isA2aError(err) ? err.message : 'Internal error';
         await emitAudit({
           action,
           method,
@@ -691,7 +702,7 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
           errorCode: code,
           error: err instanceof Error ? err.message : String(err),
         });
-        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+        return jsonRpcError(requestId, code, message, 200, isA2aError(err) ? err.data : undefined);
       }
 
       return createSseResponse(
@@ -712,9 +723,11 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       );
     }
 
-    if (method === 'GetTask' || method === 'ListTasks' || method === 'CancelTask') {
-      const taskOp =
-        method === 'GetTask'
+    const own = methods.get(method);
+    if (own || method === 'GetTask' || method === 'ListTasks' || method === 'CancelTask') {
+      const taskOp = own
+        ? async (given: Record<string, unknown>, context: A2aSkillContext) => (await own(given, context)) ?? null
+        : method === 'GetTask'
           ? options.tasks?.getTask
           : method === 'ListTasks'
             ? options.tasks?.listTasks
@@ -754,8 +767,8 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         });
         return jsonRpcResult(requestId, result);
       } catch (err) {
-        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-        const message = err instanceof A2aError ? err.message : 'Internal error';
+        const code = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = isA2aError(err) ? err.message : 'Internal error';
         await emitAudit({
           action,
           method,
@@ -767,7 +780,7 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
           errorCode: code,
           error: err instanceof Error ? err.message : String(err),
         });
-        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+        return jsonRpcError(requestId, code, message, 200, isA2aError(err) ? err.data : undefined);
       }
     }
 

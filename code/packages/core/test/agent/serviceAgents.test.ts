@@ -6,12 +6,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createServiceAgents, parseSse, type AgentTool, type ServiceAgentsOptions } from '../../src/agent/index.js';
+import { A2aError, A2A_JSONRPC_ERROR_CODES } from '../../src/a2a/index.js';
+import {
+  createServiceAgents,
+  parseSse,
+  type AgentTool,
+  type ServiceA2aActor,
+  type ServiceA2aOptions,
+  type ServiceAgentsOptions,
+} from '../../src/agent/index.js';
 import { createActor, type Actor } from '../../src/auth/index.js';
 import { createRateLimiter } from '../../src/cache/index.js';
 import { ConfigManager, createDbConfigStore, defineSettings } from '../../src/config/index.js';
 import { createDbClient, runAdvisoryMigrations, type DbClient } from '../../src/db/index.js';
 import type { McpServerRegistry } from '../../src/mcp/index.js';
+import { PublicError } from '../../src/ops/errors.js';
 
 const schema = defineSettings({
   'search.limit': { type: 'int', default: 20, description: 'Maximum search results per query.' },
@@ -691,6 +700,235 @@ describe('createServiceAgents', () => {
       expect(await chat.json()).toMatchObject({ error: 'agent_disabled' });
       const rpc = await a2a(send('/api/a2a', 'user', a2aBody('Hello')));
       expect(await rpc.json()).toMatchObject({ error: { data: { error: 'agent_disabled' } } });
+    });
+  });
+
+  describe("a service's own A2A skills and methods", () => {
+    const callers: Record<string, Actor> = {
+      ...users,
+      planner: createActor({ subject: 'pia', tenantId: 'acme', roles: ['user'], scopes: ['wiki:tasks:write'], grants: ['wiki:tasks:read'] }),
+      reader: createActor({ subject: 'rex', roles: ['user'], scopes: ['wiki:data:read'] }),
+    };
+    let seen: Array<{ at: string; input: unknown; actor: ServiceA2aActor }>;
+    let thrown: () => unknown;
+    beforeEach(() => {
+      seen = [];
+      thrown = () => new Error('SECRET at 192.0.2.7');
+    });
+
+    const own = (): ServiceA2aOptions => ({
+      skills: [
+        {
+          id: 'add-task',
+          name: 'Add a task',
+          description: 'Adds one task.',
+          tags: ['tasks'],
+          right: 'wiki:tasks:write',
+          handler: (input, { actor }) => {
+            seen.push({ at: 'add-task', input: input.text, actor });
+            return `added ${input.text}`;
+          },
+        },
+        {
+          id: 'plan-task',
+          name: 'Plan a task',
+          description: 'Plans one task with a model.',
+          tags: ['tasks'],
+          right: 'wiki:tasks:write',
+          usesModel: true,
+          handler: () => 'planned',
+        },
+        {
+          id: 'broken',
+          name: 'Broken',
+          description: 'Fails.',
+          tags: ['tasks'],
+          right: 'wiki:tasks:write',
+          handler: () => {
+            throw thrown();
+          },
+        },
+      ],
+      methods: Object.fromEntries(
+        (['GetTask', 'ListTasks', 'CancelTask', 'tasks/get', 'tasks/broken'] as const).map((method) => [
+          method,
+          {
+            description: `${method} of the task queue.`,
+            right: method === 'CancelTask' ? 'wiki:tasks:delete' : 'wiki:tasks:read',
+            handler: (params, { actor }) => {
+              if (method === 'tasks/broken') throw thrown();
+              seen.push({ at: method, input: params, actor });
+              return { method };
+            },
+          },
+        ]),
+      ),
+    });
+
+    const served = (extra: Partial<ServiceAgentsOptions> = {}) =>
+      createServiceAgents(
+        options({
+          auth: { authorize: (request) => callers[request.headers.get('x-user') ?? ''] ?? null, csrf: false },
+          a2a: own(),
+          ...extra,
+        }),
+      );
+    const rpc = (method: string, params: unknown = {}) => ({ jsonrpc: '2.0', id: 1, method, params });
+    const say = (skillId: string | undefined, method = 'SendMessage', text = 'milk') =>
+      rpc(method, {
+        message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text }] },
+        ...(skillId ? { metadata: { skillId } } : {}),
+      });
+    const call = (agents: ReturnType<typeof served>, user: string | null, body: unknown) =>
+      agents.a2a(send('/api/a2a', user, body));
+
+    it('lists them in the agent card beside the Assistant', async () => {
+      const response = await served().agentCard(send('/.well-known/agent-card.json', null, undefined, 'GET'));
+      const card = (await response.json()) as { skills: Array<Record<string, unknown>> };
+      expect(card.skills.map((skill) => skill.id)).toEqual([
+        'assistant', 'add-task', 'plan-task', 'broken',
+        'GetTask', 'ListTasks', 'CancelTask', 'tasks/get', 'tasks/broken',
+      ]);
+      expect(card.skills[4]).toEqual({
+        id: 'GetTask', name: 'GetTask', description: 'GetTask of the task queue.', tags: ['method', 'wiki'],
+      });
+      for (const skill of card.skills) {
+        expect(skill).not.toHaveProperty('right');
+        expect(skill).not.toHaveProperty('handler');
+        expect(skill).not.toHaveProperty('usesModel');
+      }
+    });
+
+    it('calls a skill and a method with the actor', async () => {
+      const agents = served();
+      const skill = await call(agents, 'planner', say('add-task'));
+      expect(await skill.json()).toMatchObject({ result: { message: { parts: [{ text: 'added milk' }] } } });
+      for (const method of ['GetTask', 'ListTasks', 'tasks/get']) {
+        const response = await call(agents, 'planner', rpc(method, { id: 't1' }));
+        expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 1, result: { method } });
+      }
+      const actor = { subject: 'pia', tenantId: 'acme', rights: ['wiki:tasks:write', 'wiki:tasks:read'] };
+      expect(seen.map((one) => one.at)).toEqual(['add-task', 'GetTask', 'ListTasks', 'tasks/get']);
+      expect(seen[1]).toEqual({ at: 'GetTask', input: { id: 't1' }, actor });
+      expect(seen[0]!.actor).toEqual(actor);
+      expect(requests).toEqual([]);
+    });
+
+    it('gives an administrator every right', async () => {
+      await call(served(), 'admin', rpc('CancelTask', { id: 't1' }));
+      expect(seen[0]!.actor).toEqual({ subject: 'ada', tenantId: 'default', rights: ['*'] });
+    });
+
+    it('streams the answer of a skill', async () => {
+      const response = await call(served(), 'planner', say('add-task', 'SendStreamingMessage'));
+      expect(await response.text()).toContain('added milk');
+    });
+
+    it.each([
+      ['a skill', say('add-task'), 'wiki:tasks:write'],
+      ['a streamed skill', say('add-task', 'SendStreamingMessage'), 'wiki:tasks:write'],
+      ['GetTask', rpc('GetTask', { id: 't1' }), 'wiki:tasks:read'],
+      ['an older method', rpc('tasks/get'), 'wiki:tasks:read'],
+      ['a skill id sent along with a method', rpc('GetTask', { metadata: { skillId: 'assistant' } }), 'wiki:tasks:read'],
+    ])('refuses %s without its right', async (_, body, right) => {
+      const response = await call(served(), 'reader', body);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ message: `Right ${right} required` });
+      expect(seen).toEqual([]);
+    });
+
+    it('asks each method for its own right', async () => {
+      expect((await call(served(), 'planner', rpc('CancelTask', { id: 't1' }))).status).toBe(403);
+      expect(seen).toEqual([]);
+    });
+
+    it('keeps the Assistant, also for a message without a skill id', async () => {
+      const agents = served();
+      for (const skillId of [undefined, 'assistant']) {
+        const response = await call(agents, 'reader', say(skillId, 'SendMessage', 'Hello'));
+        expect(await response.json()).toMatchObject({ result: { message: { parts: [{ text: 'Done.' }] } } });
+        expect((await call(agents, 'planner', say(skillId))).status).toBe(403);
+      }
+    });
+
+    it('answers GET with 405 and needs a signed-in caller', async () => {
+      const agents = served();
+      const get = await agents.a2a(send('/api/a2a', 'planner', undefined, 'GET'));
+      expect([get.status, get.headers.get('allow')]).toEqual([405, 'POST']);
+      expect((await call(agents, null, rpc('GetTask'))).status).toBe(401);
+      expect(seen).toEqual([]);
+    });
+
+    it.each([
+      ['a skill', say('broken')],
+      ['a streamed skill', say('broken', 'SendStreamingMessage')],
+      ['a method', rpc('tasks/broken')],
+    ])('tells the caller nothing internal when %s fails', async (_, body) => {
+      const errors: unknown[] = [];
+      for (const error of [
+        new Error('SECRET at 192.0.2.7'),
+        'SECRET string',
+        new PublicError(500, 'SECRET', 'SECRET message'),
+      ]) {
+        thrown = () => error;
+        const text = await (await call(served({ onError: (one) => errors.push(one) }), 'planner', body)).text();
+        expect(text).toContain('"message":"Internal error"');
+        expect(text).not.toContain('SECRET');
+      }
+      expect(errors).toHaveLength(3);
+    });
+
+    it('sends the A2aError of a handler, also one from another bundle of core', async () => {
+      vi.resetModules();
+      const other = await import('../../src/a2a/types.js');
+      expect(other.A2aError).not.toBe(A2aError);
+      thrown = () => new other.A2aError(A2A_JSONRPC_ERROR_CODES.TASK_NOT_FOUND, 'No such task');
+      for (const body of [say('broken'), rpc('tasks/broken')]) {
+        expect(await (await call(served(), 'planner', body)).json()).toMatchObject({
+          error: { code: -32001, message: 'No such task' },
+        });
+      }
+    });
+
+    it('counts only the messages that reach a model', async () => {
+      const agents = served({ rateLimit: { limit: 1 } });
+      for (let i = 0; i < 3; i += 1) {
+        expect((await call(agents, 'planner', say('add-task'))).status).toBe(200);
+        expect((await call(agents, 'planner', rpc('GetTask'))).status).toBe(200);
+      }
+      // A caller without the right uses up nothing.
+      expect((await call(agents, 'reader', say('plan-task'))).status).toBe(403);
+      expect((await call(agents, 'planner', say('plan-task'))).status).toBe(200);
+      expect((await call(agents, 'planner', say('plan-task', 'SendStreamingMessage'))).status).toBe(429);
+      expect((await call(agents, 'admin', say(undefined))).status).toBe(200);
+      expect((await call(agents, 'admin', say(undefined))).status).toBe(429);
+    });
+
+    const skill = (extra: object) => ({
+      skills: [{ id: 'x', name: 'x', description: 'x', tags: ['x'], right: 'wiki:tasks:read', handler: () => 'x', ...extra }],
+    });
+    const method = (name: string, extra: object = {}) => ({
+      methods: { [name]: { description: 'x', right: 'wiki:tasks:read', handler: () => null, ...extra } },
+    });
+
+    it.each([
+      ['the Assistant skill id', skill({ id: 'assistant' }), /assistant/],
+      ['a method named as the Assistant skill', method('assistant'), /assistant/],
+      ['SendMessage', method('SendMessage'), /SendMessage/],
+      ['SendStreamingMessage', method('SendStreamingMessage'), /SendStreamingMessage/],
+      ['SubscribeToTask', method('SubscribeToTask'), /SubscribeToTask/],
+      ['two skills of one id', { skills: [...skill({}).skills, ...skill({}).skills] }, /"x"/],
+      ['a method named as a skill', { ...skill({ id: 'GetTask' }), ...method('GetTask') }, /GetTask/],
+      ['a skill without a right', skill({ right: undefined }), /right/],
+      ['a method without a right', method('GetTask', { right: '' }), /right/],
+      ['a right of another service', skill({ right: 'other:tasks:read' }), /right/],
+      ['a right with an unknown verb', method('GetTask', { right: 'wiki:tasks:look' }), /right/],
+      ['a wildcard right', skill({ right: '*' }), /right/],
+      ['a skill without a handler', skill({ handler: undefined }), /handler/],
+      ['a method without a description', method('GetTask', { description: '' }), /description/],
+      ['a skill without tags', skill({ tags: [] }), /tags/],
+    ])('refuses at start %s', (_, a2a, message) => {
+      expect(() => createServiceAgents(options({ a2a: a2a as ServiceA2aOptions }))).toThrow(message);
     });
   });
 

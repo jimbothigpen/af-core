@@ -6,6 +6,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): new option `a2a` of `createServiceAgents`: a service's own A2A skills and JSON-RPC methods (for example its task API with `GetTask`, `ListTasks`, `CancelTask` and older method names) are served at `/api/a2a` beside the Assistant and listed in the agent card. Each declares the right it needs, which core checks before the handler. A `SendMessage` without a skill id still goes to the Assistant. `createA2aHandler` takes `methods`. An `A2aError` of `@agent-fabric/core/a2a` keeps its code and message also when another core entry point handles it. See step 5 of the upgrade guide.
 - **Non-breaking** (`@agent-fabric/core`): new option `version` of `createServiceAgents` for the agent card. Without it the card names the service's own version (`SERVICE_VERSION`, `BUILD_VERSION`, else `package.json`) instead of always `1.0.0`.
 - **Non-breaking** (`@agent-fabric/core`): `/api/v1/chat/completions` `usage` of `createServiceAgents` is the model's own usage summed over the turn's model calls, estimated for a call whose provider reports none. `createChatCompletionsHandler` takes `usage` from `complete`, and without it estimates over all messages of the request, not only the last one.
 - **Non-breaking** (`@agent-fabric/core`): in the Assistant, AG-UI and chat completions, text written after a tool call starts after a blank line. `createAgentRunner` streams the model's text unchanged.

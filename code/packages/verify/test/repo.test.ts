@@ -298,6 +298,15 @@ export async function handle(address: 'models' | 'agentCard', request: Request) 
     expect(found(checkRepo(dir))).toEqual([`9 ${models}`]);
   });
 
+  it('accepts /api/a2a with own skills and methods from createServiceAgents, also for GET', () => {
+    const dir = service();
+    put(dir, 'src/app/api/a2a/route.ts', `${agentsImport}const agents = createServiceAgents({ a2a: { methods: { GetTask: { handler: () => null } } } } as never);
+export const GET = agents.a2a;
+export const POST = agents.a2a;
+`);
+    expect(found(checkRepo(dir))).toEqual([]);
+  });
+
   it('flags /api/ag-ui/{mode} served by createServiceAgents, which does not serve it', () => {
     const dir = service();
     put(dir, 'src/app/api/ag-ui/[mode]/route.ts', `${agentsImport}export const POST = createServiceAgents({} as never).agui;\n`);

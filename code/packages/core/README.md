@@ -417,11 +417,12 @@ The same call returns the protocol and A2A handlers, answered by the Assistant:
 | `chatCompletions` | `POST /api/v1/chat/completions` |
 | `models` | `GET /api/v1/models` (one model, `<service>-assistant`) |
 | `agui` | `GET`, `POST /api/ag-ui` (no presets) |
-| `a2a` | `POST /api/a2a` (one skill, `assistant`) |
+| `a2a` | `POST /api/a2a` (the skill `assistant`, and the service's own, see below) |
 | `agentCard` | `GET /.well-known/agent-card.json` (public) |
 
 - `authorize` is called with the action `chat` and the caller's rights apply.
-  Without `<service>:data:read` or the right to configure, the answer is `403`.
+  Apart from the service's own A2A skills and methods (each needs its own `right`),
+  without `<service>:data:read` or the right to configure, the answer is `403`.
   A browser request is checked for CSRF as at the Assistant.
 - A delete or a settings change is not run. The answer names it and the Assistant
   address that confirms it (`POST /api/assistant/actions/{id}/confirm`, or
@@ -432,6 +433,13 @@ The same call returns the protocol and A2A handlers, answered by the Assistant:
   A2A get only the one message. System messages and client tools are ignored.
 - The agent card names `publicUrl`, else `PUBLIC_URL`, else the origin of the
   request (then sent with `no-store`).
+
+A service with its own A2A API (skills, `GetTask`, `ListTasks`, `CancelTask`,
+older method names) passes them in `a2a: { skills, methods }`. Core lists them
+in the agent card, checks each one's `right` before its handler, hands it the
+`actor` (`subject`, `tenantId`, `rights`) and answers `Internal error` for
+anything but an `A2aError`. See
+[step 5 of the upgrade guide](../../../docs/adoption/upgrade-0.4.27-to-next.md#a-service-with-its-own-a2a-api).
 
 Messages that reach a model are limited per actor (tenant and subject): 30 a
 minute, counted together over the Assistant chat, chat completions, AG-UI and
