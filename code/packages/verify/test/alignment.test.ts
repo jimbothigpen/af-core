@@ -287,8 +287,81 @@ describe('no place needs a reviewed allow-list', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('ships an empty allow-list', () => {
-    expect(NO_PLACE_ALLOW).toEqual([]);
+  it('ships exactly the two approved ids', () => {
+    expect([...NO_PLACE_ALLOW].sort()).toEqual(['af-keys-introspection', 'ui-oauth-consent']);
+  });
+});
+
+describe('no place for af-keys-introspection: only the authority itself', () => {
+  const introspection = entry('af-keys-introspection', { replaces: ['direct fetch to af-keys /introspect'] });
+  const answer = config({ noPlace: { 'af-keys-introspection': 'this service is the authority' } });
+  const judge = (files: Record<string, string>): AlignmentReport =>
+    checkAlignment(tempDir({ ...answer, ...files }), [introspection]);
+  const named = (name: string): Record<string, string> => ({ 'package.json': JSON.stringify({ name }) });
+
+  it.each([
+    ['package.json', named('af-keys')],
+    ['go.mod', { 'go.mod': 'module example.com/fleet/af-keys\n' }],
+    ['pyproject.toml', { 'pyproject.toml': '[project]\nname = "af-keys"\n' }],
+  ])('passes for af-keys named in %s', (_file, files) => {
+    const report = judge(files);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'af-keys-introspection')).toBe('no-place');
+  });
+
+  it.each(['af-xyz', 'af-keys-proxy', '@other/af-keys', 'keys'])('fails for the service %s', (name) => {
+    const report = judge(named(name));
+    expect(state(report, 'af-keys-introspection')).toBe('unanswered');
+    expect(report.errors.join('\n')).toContain('only for the service af-keys');
+  });
+
+  it('fails when only the folder is called af-keys', () => {
+    const dir = join(tempDir(), 'af-keys');
+    write(dir, answer);
+    expect(checkAlignment(dir, [introspection]).errors.join('\n')).toContain('only for the service af-keys');
+  });
+});
+
+describe('no place for ui-oauth-consent: not for an OAuth authorization server', () => {
+  const consent = entry('ui-oauth-consent', { area: 'ui', replaces: ['custom OAuth consent pages'] });
+  const answer = config({ noPlace: { 'ui-oauth-consent': 'no OAuth clients' } });
+  const judge = (files: Record<string, string>): AlignmentReport =>
+    checkAlignment(service({ ...answer, ...files }), [consent]);
+  const handler = 'export function GET() { return Response.json({}); }';
+
+  it.each<[string, Record<string, string>]>([
+    ['a service with no OAuth endpoint', {}],
+    ['an OAuth client', {
+      'app/api/oauth/callback/route.ts': handler,
+      'src/client.ts': `export const get = (issuer: string) => fetch(\`\${issuer}/.well-known/oauth-authorization-server\`);
+        export const token = () => fetch('https://id.example/oauth/token', { method: 'POST' });`,
+    }],
+    ['a protected resource', { 'app/.well-known/oauth-protected-resource/route.ts': handler }],
+    ['a test that fakes a provider', { 'test/fake.ts': `app.get('/oauth/token', () => 1);` }],
+    ['a Go client', { 'main.go': 'var u = issuer + "/oauth/token"\nvar v = "https://id.example/oauth/token"' }],
+  ])('passes for %s', (_what, files) => {
+    const report = judge(files);
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'ui-oauth-consent')).toBe('no-place');
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['metadata route file', { 'app/.well-known/oauth-authorization-server/route.ts': handler }],
+    ['OpenID provider metadata', { 'src/app/.well-known/openid-configuration/route.ts': handler }],
+    ['token route file', { 'app/api/oauth/token/route.ts': handler }],
+    ['pages API authorize route', { 'pages/api/oauth/authorize.ts': handler }],
+    ['registered handler', { 'src/server.ts': `app.post('/oauth2/token', (req, res) => res.end());` }],
+    ['compared path', { 'src/server.ts': `export const f = (p: string) => p === '/oauth/authorize';` }],
+    ['rewrite of the metadata path', {
+      'next.config.mjs': `export default { rewrites: async () => [{ source: '/.well-known/oauth-authorization-server', destination: '/api/meta' }] };`,
+    }],
+    ['Go handler', { 'main.go': 'mux.HandleFunc("POST /oauth/token", token)' }],
+    ['Python route', { 'app.py': `@app.get('/.well-known/oauth-authorization-server')\ndef meta(): ...` }],
+  ])('fails for an authorization server (%s)', (_what, files) => {
+    const report = judge(files);
+    expect(state(report, 'ui-oauth-consent')).toBe('unanswered');
+    expect(report.errors.join('\n')).toContain('OAuth authorization server');
+    expect(report.errors.join('\n')).toContain(Object.keys(files)[0]!);
   });
 });
 
@@ -525,7 +598,8 @@ describe('command line', () => {
   });
 
   it('judges every entry of the real catalogue', async () => {
-    const dir = service();
+    // Named af-keys: the one service allowed noPlace for af-keys-introspection.
+    const dir = tempDir({ 'package.json': JSON.stringify({ name: 'af-keys' }) });
     mkdirSync(join(dir, 'node_modules/@agent-fabric'), { recursive: true });
     symlinkSync(corePackage, join(dir, 'node_modules/@agent-fabric/core'), 'dir');
     const unanswered = checkAlignment(dir, catalogue);
