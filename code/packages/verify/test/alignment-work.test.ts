@@ -204,3 +204,24 @@ it('detects own work or marks not-applicable for ops-* group (8 ids)', () => {
     expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
   }
 });
+
+
+it('detects own work or marks not-applicable for db-text-filter, audit, contract, otel, secrets, preferences (8 ids)', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['db-text-filter', { 'src/q.ts': 'export const sql = "SELECT * FROM t WHERE lower(name) LIKE $1";' }],
+    ['audit-record', { 'src/audit.ts': 'export const sql = "INSERT INTO audit_logs (action) VALUES ($1)";' }],
+    ['mcp-contract', { 'src/mcp.ts': 'export function validateMcpTool(name: string) { return name.length > 0; }' }],
+    ['capability-catalogue', { 'src/inv.ts': 'export function buildInventory() { return "@agent-fabric/core/db"; }' }],
+    ['telemetry-traces', { 'src/otel.ts': 'import { NodeSDK } from "@opentelemetry/sdk-node"; void NodeSDK;' }],
+    ['secret-store', { 'src/sec.ts': 'export const sql = "SELECT value FROM secrets WHERE key = $1";' }],
+    ['secret-token', { 'src/tok.ts': 'import { createHmac } from "node:crypto"; export function signToken(s: string) { return createHmac("sha256", "k").update(s).digest("hex"); }' }],
+    ['user-preferences', { 'src/pref.ts': 'export const sql = "SELECT * FROM user_preferences";' }],
+  ];
+  for (const [id, files] of cases) {
+    const entry = part(id);
+    expect(checkAlignment(service(), [entry]).entries[0]!.state, `${id} empty`).toBe('not-applicable');
+    const report = checkAlignment(service(files), [entry]);
+    expect(report.entries[0]!.state, `${id} own`).toBe('own');
+    expect(report.errors.some((error) => error.includes(id)), `${id} error`).toBe(true);
+  }
+});

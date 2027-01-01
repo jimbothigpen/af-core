@@ -1236,6 +1236,29 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom setInterval task loops': calls(/^setInterval$/),
   'ad-hoc in-memory job queues': nodes((node) =>
     getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
+  'LIKE/ILIKE string concatenation': strings(/\b(?:I?LIKE)\s+['"%?$\d]/i),
+  'lower(column) LIKE filters': strings(/\blower\s*\([^)]+\)\s+(?:I?LIKE)\b/i),
+  'custom search-term tokenizers': nodes((node) =>
+    /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
+  'custom audit_logs inserts': strings(/\bINSERT\s+INTO\s+audit_logs?\b/i),
+  'ad-hoc mutation logging': nodes((node) =>
+    /audit/i.test(surroundingFunction(node)) && /\.insert$/.test(callee(node) ?? '')),
+  'hand-written cross-tenant audit queries': strings(/\bFROM\s+audit_logs?\b/i),
+  'ad-hoc MCP tool naming and schema checks': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:validateMcpTool|checkToolName|validateToolSchema)$/i.test(node.name?.text ?? '')),
+  'manual spreadsheets or ad-hoc core feature inventories': nodes((node) =>
+    /(?:catalogue|inventory)/i.test(surroundingFunction(node)) &&
+    /@agent-fabric\/core\//.test(stringText(node) ?? '')),
+  'ad-hoc secret tables': strings(/\b(?:FROM|INTO)\s+secrets\b/i),
+  'ad-hoc crypto.createHmac / timingSafeEqual token helpers': nodes((node) =>
+    /(?:token|sign|verify)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)(?:createHmac|timingSafeEqual)$/.test(callee(node) ?? '')),
+  'own user settings tables': strings(/\buser_(?:settings|preferences)\b/i),
+  'personalization fields': strings(/\b(?:preferred_locale|preferred_theme|timezone_pref)\b/i),
+  'theme or language kept in the browser only': nodes((node) =>
+    /(?:locale|language|lang|theme)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
 };
 
 /** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
@@ -1297,6 +1320,14 @@ const WORK_RULE_IDS = new Set<string>([
   'route-table',
   'idempotency',
   'background-jobs',
+  'db-text-filter',
+  'audit-record',
+  'mcp-contract',
+  'capability-catalogue',
+  'telemetry-traces',
+  'secret-store',
+  'secret-token',
+  'user-preferences',
 ]);
 
 /** Additional per-id own-work detectors beyond `replaces` strings. */
