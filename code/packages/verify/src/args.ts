@@ -10,6 +10,8 @@ export const SERVICE_MODES = ['auto', 'next', 'single-package', 'non-next'] as c
 export interface CliOptions {
   /** Service directory to verify (defaults to `process.cwd()`). */
   dir: string;
+/** Repository root for the repo check when the code root is a subfolder (defaults to `dir`). */
+repoRoot?: string;
   /** Running service base URL for the HTTP contract checks. */
   url?: string;
   /** Cookie file for authenticated browser checks (`--checks shell`) and the contract probes. */
@@ -272,6 +274,12 @@ export function parseArgs(argv: readonly string[]): { options: CliOptions; error
         if (res.value !== undefined) options.scrubDirs.push(res.value);
         break;
       }
+      case '--repo-root': {
+        const res = takeOptionValue(argv, i, arg, errors);
+        i = res.nextIndex;
+        if (res.value !== undefined) options.repoRoot = res.value;
+        break;
+      }
       case '--timeout': {
         const res = takeOptionValue(argv, i, arg, errors, true);
         i = res.nextIndex;
@@ -349,6 +357,7 @@ export function usage(): string {
     '  --db-file <file>       SQLite database file (relative to serviceDir); excludes --db-url-file.',
     '  --report               Print the contract table: rule, kept, broken, excepted (implies --strict-contract).',
     '  --strict-repo          Check the repository files against the service standard (rules 1-4, 9, 11; default).',
+    '  --repo-root <dir>      Repository root for repository files and CI when <serviceDir> is a subfolder (mixed-language).',
     '  --alignment            Answer every entry of core\'s catalogue: used, own version, no place (af-verify.json).',
     '  --report <file>        With --alignment: write the report as JSON.',
     '  --report-compare <files>  Print saved --report outputs of several services side by side.',

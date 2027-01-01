@@ -12,6 +12,9 @@
 
 - **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
 - **Breaking** (`@agent-fabric/verify`): `local-state` now also fails when `.env`, `.env.*`, `*.sh` or `.github/workflows/*` sets `AF_TEST_ALLOW_LOCAL_STATE`, and no longer fails on files that only mention the name.
+### Added
+
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --repo-root <dir>` lets a mixed-language repository keep repository files and CI at the repository root while the Node service and its code rules live in a subfolder such as `web/`. Single-root services behave as before.
 
 ## 0.4.27 — 2027-01-01
 

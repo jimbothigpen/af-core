@@ -42,6 +42,25 @@ const json = (dir: string, file: string, change: (value: any) => void): void => 
   change(value);
   writeFileSync(join(dir, file), JSON.stringify(value, null, 2));
 };
+/** A Go repository whose Node service lives in web/: repository files stay at the root. */
+function mixed(): { root: string; web: string } {
+  const root = mkdtempSync(join(tmpdir(), 'af-verify-repo-mixed-'));
+  cleanups.push(root);
+  const web = join(root, 'web');
+  cpSync(template, web, {
+    recursive: true,
+    filter: (source) => !/[\\/](node_modules|\.next)([\\/]|$)/.test(source.slice(template.length)),
+  });
+  for (const entry of [
+    'README.md', 'CHANGELOG.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', '.env.example',
+    '.dockerignore', 'compose.yaml', 'entrypoint.sh', 'af-verify.json', 'docs', '.github',
+  ]) {
+    renameSync(join(web, entry), join(root, entry));
+  }
+  put(root, 'go.mod', 'module example.com/mixed\n\ngo 1.23\n');
+  put(root, 'main.go', 'package main\n\nfunc main() {}\n');
+  return { root, web };
+}
 const found = (report: RepoReport): string[] => report.findings.map((f) => `${f.rule} ${f.file}`);
 
 it('the template passes', () => {
@@ -270,5 +289,66 @@ describe('command line', () => {
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out += String(chunk); return true; });
     expect(await main(['--strict-repo', dir])).toBe(1);
     expect(out).toContain('FAIL rule 1 compose.yaml: present missing; wanted compose.yaml');
+  });
+});
+
+describe('mixed-language repository', () => {
+  it('reproduces missing repository files when the app subfolder is the only root', () => {
+    const { web } = mixed();
+    expect(found(checkRepo(web))).toEqual(expect.arrayContaining([
+      '1 README.md',
+      '1 LICENSE',
+      '1 docs/ARCHITECTURE.md',
+      '11 .github/workflows/ci.yml',
+    ]));
+  });
+
+  it('passes repository rules at the repository root and code rules at the app root', async () => {
+    const { root, web } = mixed();
+    let out = '';
+    let err = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out += String(chunk); return true; });
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { err += String(chunk); return true; });
+    expect(await main(['--only', 'repo', '--repo-root', root, web])).toBe(0);
+    expect(err).toBe('');
+    expect(out).not.toContain('FAIL');
+  });
+
+  it('still checks scripts in the app package.json when the repository root has none', async () => {
+    const { root, web } = mixed();
+    json(web, 'package.json', (pkg) => { delete pkg.scripts.icons; });
+    let out = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out += String(chunk); return true; });
+    expect(await main(['--only', 'repo', '--repo-root', root, web])).toBe(1);
+    expect(out).toContain('FAIL rule 3 package.json: present no script "icons"; wanted script "icons"');
+  });
+
+  it('passes with the repository root given to checkRepo', () => {
+    const { root, web } = mixed();
+    expect(checkRepo(web, { repoRoot: root })).toEqual({ findings: [], excepted: [], errors: [] });
+  });
+
+  it('reports a required file that is in neither root', () => {
+    const { root, web } = mixed();
+    remove(root, 'CHANGELOG.md');
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['1 CHANGELOG.md']);
+  });
+
+  it('checks the template CI at the repository root', () => {
+    const { root, web } = mixed();
+    edit(root, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['11 .github/workflows/ci.yml']);
+  });
+
+  it('ignores a package.json at the repository root and reads the app manifest', () => {
+    const { root, web } = mixed();
+    put(root, 'package.json', JSON.stringify({ name: 'mixed', private: true, license: 'MIT' }));
+    expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
+  });
+
+  it('finds the Dockerfile at the repository root when the app has none', () => {
+    const { root, web } = mixed();
+    renameSync(join(web, 'Dockerfile'), join(root, 'Dockerfile'));
+    expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
   });
 });
