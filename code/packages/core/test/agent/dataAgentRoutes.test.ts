@@ -350,6 +350,68 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(deleted).toEqual(['p1']);
     });
 
+    it('refuses a confirmation by an actor without a subject', async () => {
+      users.anonymous = { subject: '', scopes: ['wiki:data:read', 'wiki:data:delete'] };
+      const server = await deleteServer();
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [deletePageTool(deleted)]);
+      const { id } = await proposeDelete(route, deleted, 'anonymous');
+
+      const confirmRes = await route(post(`/actions/${id}/confirm`, 'anonymous'));
+
+      expect(confirmRes.status).toBe(403);
+      expect(deleted).toEqual([]);
+      expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
+    });
+
+    it.each([
+      ['truncated by the model', '{"id":"p1', z.object({ id: z.string() })],
+      ['unparseable and accepted by the schema', 'id=p1', z.unknown()],
+      ['too long for the tool result', JSON.stringify({ id: 'p'.repeat(30_000) }), z.object({ id: z.string() })],
+    ])('answers an error for a delete whose arguments are %s', async (_name, args, inputSchema) => {
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Done.' }
+          : { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'delete_page', arguments: args } }] },
+      );
+      closers.push(server.close);
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [{ ...deletePageTool(deleted), inputSchema }]);
+
+      const response = await route(post('/chat', 'alice', { input: 'Delete page p1' }));
+      const events = await readSseEvents(response);
+
+      expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
+      expect(JSON.stringify(events)).not.toContain('Done.');
+      expect(events.some((event) => event.type === 'done' || event.type === 'pending_action')).toBe(false);
+      expect(await queryDecisionRows(client)).toEqual([]);
+      expect(deleted).toEqual([]);
+    });
+
+    it('records the redacted tool arguments in the audit entry of a confirmed delete', async () => {
+      const args = { id: 'p1', host: '192.0.2.10', apiKey: 'not-a-real-key' };
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Waiting for your confirmation.' }
+          : {
+              tool_calls: [
+                { id: 'c1', type: 'function', function: { name: 'delete_page', arguments: JSON.stringify(args) } },
+              ],
+            },
+      );
+      closers.push(server.close);
+      const inputSchema = z.object({ id: z.string(), host: z.string(), apiKey: z.string() });
+      const { route } = setup(server.baseUrl, [{ ...deletePageTool([]), inputSchema }]);
+      const events = await readSseEvents(await route(post('/chat', 'alice', { input: 'Delete page p1' })));
+      const id = String(events.find((event) => event.type === 'pending_action')!.id);
+
+      expect((await route(post(`/actions/${id}/confirm`, 'alice'))).status).toBe(200);
+
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.detail).toMatchObject({ args: { id: 'p1', host: '192.0.2.10', apiKey: '[REDACTED]' } });
+      expect(JSON.stringify(audit)).not.toContain('not-a-real-key');
+    });
+
     it('refuses an expired pending action after 15 minutes', async () => {
       let currentMs = 1_700_000_000_000;
       const server = await deleteServer();

@@ -20,6 +20,7 @@ import { isPlainObject } from '../auth/util.js';
 import type { DbClient } from '../db/client.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
+import { redactSensitiveFields } from '../ops/logger.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
@@ -37,6 +38,7 @@ import {
   DATA_AGENT_DEFINITION,
   DATA_AGENT_KEY,
   DATA_AGENT_VERSION,
+  DEFAULT_DATA_AGENT_ACTION_TTL_MS,
   actorCoversRight,
   createDataAgent,
   type DataAgentActor,
@@ -47,7 +49,7 @@ import { createSseResponse, resolvePublicAgentError } from './sse.js';
 import type { AgentSkill, AgentTool, ChatMessage } from './types.js';
 
 const DEFAULT_BASE_PATH = '/api/data-agent';
-export const DEFAULT_DATA_AGENT_ACTION_TTL_MS = 15 * 60 * 1000;
+export { DEFAULT_DATA_AGENT_ACTION_TTL_MS };
 const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
 const SERVICE_UNAVAILABLE = 'Data agent service unavailable';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -402,27 +404,45 @@ export async function handleDataAgentChat(
 
     const ttlMs = options.actionTtlMs ?? DEFAULT_DATA_AGENT_ACTION_TTL_MS;
     const rights = toolRightMap(options.tools);
+    const needsConfirmation = (name: string): boolean =>
+      options.tools.some((tool) => tool.name.trim() === name &&
+        (tool.destructive === true || tool.right?.trim().endsWith(':delete')));
+    const unreadableArguments = () => {
+      const message = 'The action could not be prepared: its arguments were cut off or unreadable. Nothing was changed.';
+      report(options, new Error(message), 'chat');
+      return { event: 'error', data: JSON.stringify({ type: 'error', error: message, finishReason: 'error' }) };
+    };
     const sseFrames = (async function* () {
       const pendingSpecs: PendingSpec[] = [];
       let hadError = false;
 
       for await (const event of agentStream) {
-        if (event.type === 'tool_result' && event.ok && event.output) {
+        // The runner passes arguments it cannot parse through as the raw string.
+        if (event.type === 'tool_call' && typeof event.arguments === 'string' && needsConfirmation(event.name)) {
+          yield unreadableArguments();
+          return;
+        }
+        if (event.type === 'tool_result' && event.ok) {
+          let parsed: unknown;
           try {
-            const parsed = JSON.parse(event.output) as unknown;
+            parsed = JSON.parse(event.output ?? '');
+          } catch {
+            // Ignore tool output that is not JSON.
+          }
+          if (needsConfirmation(event.name)) {
             if (
               isPlainObject(parsed) &&
               parsed.status === 'pending_confirmation' &&
               typeof parsed.actionId === 'string' &&
               UUID_RE.test(parsed.actionId) &&
-              parsed.tool === event.name &&
-              options.tools.some((tool) => tool.name.trim() === event.name &&
-                (tool.destructive === true || tool.right?.trim().endsWith(':delete')))
+              parsed.tool === event.name
             ) {
               pendingSpecs.push({ id: parsed.actionId, tool: parsed.tool, args: parsed.args });
+            } else {
+              // Such a tool only ever returns its pending action, so this one was cut to the result limit.
+              yield unreadableArguments();
+              return;
             }
-          } catch {
-            // Ignore tool output that is not JSON.
           }
         }
         if (event.type === 'error') hadError = true;
@@ -501,6 +521,11 @@ async function loadOwnedPendingAction(
   const action = row ? parseStoredAction(row.proposal) : null;
   if (!row || !action || row.agent !== DATA_AGENT_KEY || row.version !== DATA_AGENT_VERSION || action.service !== options.service) {
     return apiError(404, 'not_found', 'Pending action not found', { headers: NO_STORE_HEADERS });
+  }
+  if (step === 'confirm' && !actor.subject) {
+    return apiError(403, 'forbidden', 'Confirming an action needs an actor with a subject', {
+      headers: NO_STORE_HEADERS,
+    });
   }
   if (row.subject !== (actor.subject ?? '')) {
     return apiError(403, 'forbidden', 'This pending action belongs to another user', {
@@ -619,6 +644,8 @@ async function handleConfirm(request: Request, id: string, options: DataAgentRou
     }
     await recordDecision(options, actor, row.id, 'confirm', {
       tool: action.tool,
+      // Redacted here because an audit function gets the entry as it is.
+      args: redactSensitiveFields(action.args),
       ok: confirmed.ok,
       ...(confirmed.error !== undefined ? { error: confirmed.error } : {}),
     });

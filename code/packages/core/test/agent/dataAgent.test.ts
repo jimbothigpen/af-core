@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   DATA_AGENT_DEFINITION,
@@ -412,12 +412,13 @@ describe('createDataAgent runs', () => {
     expect(refused).toBeDefined();
     expect(deleted).toEqual([]);
 
-    const confirmed = await agent.confirmPendingAction(pending.id);
+    const alice = { subject: 'alice', tenantId: 'default', scopes: ['wiki:data:delete'] };
+    const confirmed = await agent.confirmPendingAction(pending.id, alice);
     expect(confirmed.ok).toBe(true);
     expect(confirmed.tool).toBe('delete_page');
     expect(deleted).toEqual(['p1']);
 
-    await expect(agent.confirmPendingAction(pending.id)).rejects.toThrow();
+    await expect(agent.confirmPendingAction(pending.id, alice)).rejects.toThrow();
   });
 
   it('treats a tool marked destructive as a delete even when its right says write', async () => {
@@ -490,5 +491,82 @@ describe('createDataAgent runs', () => {
     const result = await agent.run('Write a page');
     expect(written).toEqual(['x']);
     expect(result.pendingActions).toEqual([]);
+  });
+});
+
+describe('confirmPendingAction', () => {
+  const closers: Array<() => Promise<void>> = [];
+  const alice = { subject: 'alice', scopes: ['wiki:data:delete'] };
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (closers.length > 0) {
+      await closers.pop()!();
+    }
+  });
+
+  async function proposed(execute: () => unknown) {
+    const server = await startFakeModelServer((_req, idx) =>
+      idx === 0
+        ? { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'delete_page', arguments: '{}' } }] }
+        : { content: 'Confirm to delete.' },
+    );
+    closers.push(server.close);
+    const agent = createDataAgent({
+      service: 'wiki',
+      actor: alice,
+      modelRoles: setupModelRoles(server.baseUrl),
+      tools: [dataTool({ name: 'delete_page', right: 'wiki:data:delete', execute })],
+    });
+    const result = await agent.run('Delete the page');
+    return { agent, id: result.pendingActions[0]!.id };
+  }
+
+  it('runs the delete once when it is confirmed twice at the same time', async () => {
+    let runs = 0;
+    const { agent, id } = await proposed(async () => {
+      runs += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {};
+    });
+
+    const settled = await Promise.allSettled([
+      agent.confirmPendingAction(id, alice),
+      agent.confirmPendingAction(id, alice),
+    ]);
+
+    expect(runs).toBe(1);
+    expect(settled.map((one) => one.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+
+  it('refuses a confirmation after 15 minutes', async () => {
+    let runs = 0;
+    const { agent, id } = await proposed(() => (runs += 1));
+    const later = Date.now() + 15 * 60 * 1000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+
+    await expect(agent.confirmPendingAction(id, alice)).rejects.toMatchObject({ status: 404 });
+    expect(runs).toBe(0);
+  });
+
+  it('refuses an actor who no longer holds the right of the tool', async () => {
+    let runs = 0;
+    const { agent, id } = await proposed(() => (runs += 1));
+
+    await expect(
+      agent.confirmPendingAction(id, { subject: 'alice', scopes: ['wiki:data:read'] }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(runs).toBe(0);
+  });
+
+  it('refuses a confirmation without an actor', async () => {
+    let runs = 0;
+    const { agent, id } = await proposed(() => (runs += 1));
+
+    await expect(agent.confirmPendingAction(id)).rejects.toMatchObject({ status: 403 });
+    await expect(agent.confirmPendingAction(id, { scopes: ['wiki:data:delete'] })).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(runs).toBe(0);
   });
 });

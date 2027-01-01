@@ -33,6 +33,8 @@ import type {
 
 export const DATA_AGENT_KEY = 'data';
 export const DATA_AGENT_VERSION = 1;
+/** How long a pending action stays confirmable. */
+export const DEFAULT_DATA_AGENT_ACTION_TTL_MS = 15 * 60 * 1000;
 
 const BUILT_IN_DATA_INSTRUCTIONS = [
   'You are the Data assistant for this Agent Fabric service.',
@@ -163,7 +165,10 @@ export interface DataAgentOptions {
 
 export interface DataAgentRunner extends ResumableAgentRunner {
   run(input: AgentInput, options?: AgentRunOptions): Promise<DataAgentRunResult>;
-  /** Runs a pending action once, and only for the same actor that asked for it. */
+  /**
+   * Runs a pending action once. `actor` is required: it must have a `subject`, be the
+   * person who asked and still hold the tool's right. The action expires after 15 minutes.
+   */
   confirmPendingAction(actionId: string, actor?: DataAgentActor): Promise<DataAgentConfirmedAction>;
 }
 
@@ -299,7 +304,10 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
   const modelRole = options.modelRole ?? DATA_AGENT_DEFINITION.modelRole;
   const now = (): number => Date.now();
 
-  const pending = new Map<string, { action: DataAgentPendingAction; identity: string; tool: AgentTool }>();
+  const pending = new Map<
+    string,
+    { action: DataAgentPendingAction; identity: string; right: string; tool: AgentTool }
+  >();
   const collectors = new AsyncLocalStorage<DataAgentPendingAction[]>();
 
   const offered = prepared
@@ -316,7 +324,7 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
             subject,
             createdAt: now(),
           };
-          pending.set(action.id, { action, identity, tool: entry.tool });
+          pending.set(action.id, { action, identity, right: entry.right, tool: entry.tool });
           collectors.getStore()?.push(action);
           return {
             status: 'pending_confirmation',
@@ -372,14 +380,30 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
         actionId,
       );
     }
-    if (actorIdentity(confirming ?? actor) !== stored.identity) {
+    if (!confirming?.subject) {
+      throw new DataAgentForbiddenError(
+        `Pending data agent action ${JSON.stringify(actionId)} can only be confirmed by an actor with a subject`,
+      );
+    }
+    if (actorIdentity(confirming) !== stored.identity) {
       throw new DataAgentForbiddenError(
         `Pending data agent action ${JSON.stringify(actionId)} was asked for by another person and may only be confirmed by the same person`,
       );
     }
-    const validation = stored.tool.inputSchema.safeParse(stored.action.args);
-    if (!validation.success) {
+    if (now() - stored.action.createdAt >= DEFAULT_DATA_AGENT_ACTION_TTL_MS) {
       pending.delete(actionId);
+      throw new DataAgentPendingActionError(
+        `Pending data agent action ${JSON.stringify(actionId)} has expired`,
+        actionId,
+      );
+    }
+    if (!actorCoversRight(service, confirming, stored.right)) {
+      throw new DataAgentForbiddenError(`Right ${stored.right} required to confirm this action`);
+    }
+    const validation = stored.tool.inputSchema.safeParse(stored.action.args);
+    // Claimed before the first await, so a second call cannot run the action again.
+    pending.delete(actionId);
+    if (!validation.success) {
       throw new DataAgentPendingActionError(
         `Pending data agent action ${JSON.stringify(actionId)} no longer matches the input of ${JSON.stringify(stored.action.tool)}`,
         actionId,
@@ -390,9 +414,8 @@ export function createDataAgent(options: DataAgentOptions): DataAgentRunner {
         signal: new AbortController().signal,
         step: 0,
         toolCallId: `confirm:${actionId}`,
-        tenantId: confirming?.tenantId ?? actor.tenantId ?? 'default',
+        tenantId: confirming.tenantId ?? 'default',
       });
-      pending.delete(actionId);
       return { actionId, tool: stored.action.tool, args: stored.action.args, ok: true, output };
     } catch (error) {
       return {
