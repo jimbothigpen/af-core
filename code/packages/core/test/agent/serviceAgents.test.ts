@@ -46,6 +46,12 @@ interface RerankRequestBody {
   documents: string[];
 }
 
+/** Roles of a service whose `pii_guard` and `reranker` have no model. */
+const noExtraRoles = {
+  getSlot: () => ({ enabled: true, targets: [], failOpen: false }),
+  resolveReranker: () => undefined,
+};
+
 describe('createServiceAgents', () => {
   let db: DbClient;
   let manager: ConfigManager;
@@ -407,6 +413,7 @@ describe('createServiceAgents', () => {
     const { assistant } = createServiceAgents(
       options({
         modelRoles: {
+          ...noExtraRoles,
           resolveRole: (role) => {
             roles.push(role);
             return undefined;
@@ -1228,7 +1235,9 @@ describe('createServiceAgents', () => {
         options({
           knowledge,
           modelRoles: {
+            ...noExtraRoles,
             resolveRole: (role) => (role === 'reranker' ? fakeChatReranker : fakeAgent),
+            resolveReranker: () => fakeChatReranker as never,
           },
         }),
       );
