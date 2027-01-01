@@ -30,7 +30,8 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    - **Upgrading from 0.4.26 to 0.4.27** — [docs/adoption/upgrade-0.4.26-to-0.4.27.md](./adoption/upgrade-0.4.26-to-0.4.27.md)
      Every standard settings section is required (breaking).
    - **Upgrading from 0.4.27 to the next release** — [docs/adoption/upgrade-0.4.27-to-next.md](./adoption/upgrade-0.4.27-to-next.md)
-     Embedded agents, model settings, one Assistant for every signed-in person.
+     Embedded agents, model settings, one Assistant for every signed-in person,
+     rerank models only and an optional PII guard.
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
    Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)

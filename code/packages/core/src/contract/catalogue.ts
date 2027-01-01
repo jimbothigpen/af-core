@@ -1346,7 +1346,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'reranking',
     area: 'ai',
-    title: 'Fail-open document reranker',
+    title: 'Fail-open document reranker (/rerank models only)',
     exports: {
       '@agent-fabric/core/ai': [
         'MAX_RERANK_DOCS',

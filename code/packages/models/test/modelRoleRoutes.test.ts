@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { defineModelRoles, type StandardModelRoleKey } from '@agent-fabric/core/ai';
+import { defineModelRoles, defineRoleCatalogue, type StandardModelRoleKey } from '@agent-fabric/core/ai';
 import { createActor, createInMemoryAuditStore, type Actor } from '@agent-fabric/core/auth';
 import { ConfigManager, createDbConfigStore } from '@agent-fabric/core/config';
 import { coreMigrations, createDbClient, runAdvisoryMigrations, type DbClient } from '@agent-fabric/core/db';
@@ -230,6 +230,13 @@ describe('POST /api/model-roles/test', () => {
       });
     });
   }
+
+  it('tests a reranker role through /rerank whatever category the service gave it', async () => {
+    const roles = defineRoleCatalogue('demo', [{ key: 'reranker', name: 'Reranker', category: 'chat' }] as never);
+    const { router } = setup({ roles: roles as never });
+    expect((await runTest(router, 'reranker', targetsFor('reranker'))).ok).toBe(true);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/rerank']);
+  });
 
   it('uses the saved targets when none are sent, and the next one when the first fails', async () => {
     const { router, roles } = setup();

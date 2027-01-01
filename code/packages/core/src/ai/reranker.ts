@@ -16,10 +16,9 @@
  *   blocks a request.
  * - When there are `<= 3` candidates the call is skipped entirely (reranking
  *   barely helps at that size and is not worth the GPU time).
- * - The model is a chat model or a {@link RerankEndpoint} (`POST /rerank`).
+ * - The model is a {@link RerankEndpoint} (`POST /rerank`). A chat model is
+ *   never asked to rank.
  */
-
-import type { ChatModel } from './client.js';
 
 /** Maximum documents passed to the model in a single call. */
 export const MAX_RERANK_DOCS = 16;
@@ -37,8 +36,8 @@ export interface RerankOptions {
   documents: readonly string[];
   /** Optional per-document id returned alongside each result. */
   documentIds?: readonly string[];
-  /** Use this model for this call (the configured model and fallback are not asked). */
-  model?: ChatModel | RerankEndpoint;
+  /** Use this model for this call (the configured model is not asked). */
+  model?: RerankEndpoint;
   /** Override the hard timeout. */
   timeoutMs?: number;
   /** Total time budget; when spent, returns input order with `reason: 'busy'`. */
@@ -55,10 +54,7 @@ export interface RerankItem {
   /** Original document text (untruncated). */
   document: string;
   id?: string;
-  /**
-   * `0` when fail-open or skipped. In `[0, 1]` from a chat model; from a
-   * {@link RerankEndpoint}, as the endpoint gave it.
-   */
+  /** `0` when fail-open or skipped; otherwise as the {@link RerankEndpoint} gave it. */
   score: number;
 }
 
@@ -72,7 +68,7 @@ export interface RerankResult {
   /** True when reranking errored/timed out and we fell back to input order. */
   failOpen: boolean;
   /** Reason for skip/fail-open, if any. */
-  reason?: 'too_few_candidates' | 'no_model' | 'busy' | 'failed' | 'truncated' | (string & {});
+  reason?: 'too_few_candidates' | 'no_model' | 'busy' | 'failed' | 'unsupported_model' | (string & {});
 }
 
 /**
@@ -94,75 +90,7 @@ export interface RerankEndpoint {
 }
 
 export interface Reranker {
-  /** The chat model used for reranking, if any. */
-  readonly model?: ChatModel;
   rerank(options: RerankOptions): Promise<RerankResult>;
-}
-
-/** Builds the strict JSON instruction that asks the model to score candidates. */
-function buildPrompt(query: string, documents: readonly string[]): string {
-  const list = documents.map((doc, index) => `${index}: ${doc}`).join('\n');
-  return [
-    'You are a relevance reranker.',
-    'Given a query and numbered candidate passages, output ONLY a JSON object of the form',
-    '{"scores":[{"index":<int>,"score":<float 0..1>}]} with one entry per candidate index.',
-    'Higher score means more relevant to the query.',
-    '',
-    `Query: ${query}`,
-    '',
-    'Candidates:',
-    list,
-  ].join('\n');
-}
-
-function clampScore(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  if (value < 0) return 0;
-  if (value > 1) return 1;
-  return value;
-}
-
-function isTruncatedResponse(content: string, finishReason: string | null): boolean {
-  if (finishReason === 'length') return true;
-  // JSON that ends early leaves brackets open.
-  return (content.match(/[{[]/g)?.length ?? 0) > (content.match(/[}\]]/g)?.length ?? 0);
-}
-
-function parseScores(text: string, count: number): { scores: number[]; scored: boolean } {
-  const scores = new Array<number>(count).fill(0);
-  let jsonText = text.trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(jsonText);
-  if (fenced) jsonText = fenced[1]!.trim();
-  // Take the first balanced object in the response.
-  const start = jsonText.indexOf('{');
-  const end = jsonText.lastIndexOf('}');
-  if (start !== -1 && end > start) jsonText = jsonText.slice(start, end + 1);
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch {
-    return { scores, scored: false };
-  }
-  const entries = (parsed as { scores?: unknown }).scores;
-  if (!Array.isArray(entries)) return { scores, scored: false };
-  let scored = false;
-  for (const entry of entries) {
-    if (typeof entry !== 'object' || entry === null) continue;
-    const { index, score } = entry as { index?: unknown; score?: unknown };
-    if (
-      typeof index === 'number' &&
-      Number.isInteger(index) &&
-      index >= 0 &&
-      index < count &&
-      typeof score === 'number' &&
-      Number.isFinite(score)
-    ) {
-      scores[index] = clampScore(score);
-      scored = true;
-    }
-  }
-  return { scores, scored };
 }
 
 class RerankBudgetExceededError extends Error {
@@ -243,12 +171,8 @@ async function runWithTimeout<T>(
   }
 }
 
-function isEndpoint(model: ChatModel | RerankEndpoint): model is RerankEndpoint {
+function isEndpoint(model: RerankEndpoint): boolean {
   return typeof (model as Partial<RerankEndpoint>).rerank === 'function';
-}
-
-function isChatModel(model: ChatModel | RerankEndpoint): model is ChatModel {
-  return typeof (model as Partial<ChatModel>).complete === 'function';
 }
 
 /** What one model made of the documents: a best-first order, or why there is none. */
@@ -270,7 +194,6 @@ const SAFE_REASONS = new Set([
   'no_model',
   'busy',
   'failed',
-  'truncated',
   'unsupported_model',
   'aborted',
 ]);
@@ -294,61 +217,18 @@ async function rankWithEndpoint(endpoint: RerankEndpoint, input: RankInput): Pro
   return { order: result.results.map(({ index, score }) => ({ index, score })) };
 }
 
-async function rankWithChat(model: ChatModel, input: RankInput): Promise<Ranking> {
-  const { query, documents, signal } = input;
-  const result = await model.complete({
-    messages: [{ role: 'user', content: buildPrompt(query, documents) }],
-    responseFormat: { type: 'json_object' },
-    maxTokens: Math.max(256, documents.length * 24),
-    signal,
-  });
-  const content = result.content ?? '';
-  const { scores, scored } = parseScores(content, documents.length);
-  if (!scored) {
-    return { reason: isTruncatedResponse(content, result.finishReason) ? 'truncated' : 'failed' };
-  }
-  // A stable sort keeps the input order of equal scores.
-  const order = scores.map((score, index) => ({ index, score }));
-  order.sort((a, b) => b.score - a.score || a.index - b.index);
-  return { order };
-}
-
-/** Asks the models in turn until one orders the documents. */
-async function rankWithFirst(
-  models: readonly (ChatModel | RerankEndpoint)[],
-  input: RankInput,
-): Promise<Ranking> {
-  let last: Ranking = { reason: 'failed' };
-  for (const [position, model] of models.entries()) {
-    try {
-      last = isEndpoint(model) ? await rankWithEndpoint(model, input) : await rankWithChat(model, input);
-    } catch (error) {
-      if (input.signal.aborted || position === models.length - 1) throw error;
-      continue;
-    }
-    // A busy endpoint is not a wrong kind of model: do not add load elsewhere.
-    if (last.order || last.reason === 'busy') break;
-  }
-  return last;
-}
-
 /**
  * Creates a fail-open reranker.
  *
- * `defaultModel` is a chat model or a {@link RerankEndpoint}. For a role that
- * may name either kind, pass the endpoint and `fallbackModel`, the same model
- * as a chat model: it is asked when the endpoint cannot rerank.
+ * `defaultModel` is a {@link RerankEndpoint}. No other model is asked, and an
+ * object that cannot `rerank` (a chat model, say) is not used.
  *
  * When no `model` is supplied (or no model is configured anywhere), every call
  * is a no-op skip that preserves input order. A model that cannot rerank gives
  * the input order with `failOpen: true` and a `reason`.
  */
-export function createReranker(
-  defaultModel?: ChatModel | RerankEndpoint,
-  fallbackModel?: ChatModel,
-): Reranker {
+export function createReranker(defaultModel?: RerankEndpoint): Reranker {
   return {
-    model: fallbackModel ?? (defaultModel && isChatModel(defaultModel) ? defaultModel : undefined),
     async rerank(options: RerankOptions): Promise<RerankResult> {
       if (options.signal?.aborted) {
         throw options.signal.reason ?? new Error('aborted');
@@ -372,11 +252,9 @@ export function createReranker(
         };
       }
 
-      const configured = options.model ? [options.model] : [defaultModel, fallbackModel];
-      const supplied = configured.filter((model) => model !== undefined);
-      const models = supplied.filter((model) => isEndpoint(model) || isChatModel(model));
-      if (models.length === 0) {
-        const unsupported = supplied.length > 0;
+      const model = options.model ?? defaultModel;
+      if (!model || !isEndpoint(model)) {
+        const unsupported = model !== undefined;
         return {
           results: original,
           reranked: false,
@@ -407,15 +285,9 @@ export function createReranker(
       const timeoutMs = options.timeoutMs ?? RERANK_TIMEOUT_MS;
 
       try {
+        const input = { query: options.query, documents: truncated, maxDocChars, timeoutMs };
         const ranking = await runWithTimeout(
-          (signal) =>
-            rankWithFirst(models, {
-              query: options.query,
-              documents: truncated,
-              maxDocChars,
-              timeoutMs,
-              signal,
-            }),
+          (signal) => rankWithEndpoint(model, { ...input, signal }),
           timeoutMs,
           options.signal,
           budgetMs,

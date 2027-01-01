@@ -391,6 +391,27 @@ describe('defineRoleCatalogue', () => {
     }
   });
 
+  it.each([
+    ['a text', '"p1::m1"', true],
+    ['a list without a usable entry', '[{"model":"m1"}]', true],
+    ['a list of null', '[null]', false],
+  ])('reports saved targets that are %s and resolves the role as before', (_label, targets, enabled) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultModel = makeFakeModel('default-model');
+    const catalogue = defineRoleCatalogue('af-rsch', SAMPLE_CATALOGUE, {
+      settings: { get: () => `{"targets":${targets},"failOpen":true}` },
+      createModel: (t) => makeFakeModel(t.modelKey),
+      defaultModel,
+    });
+
+    const slot = catalogue.getSlot('assistant');
+    expect(slot).toMatchObject({ enabled, targets: [], failOpen: true });
+    expect(slot.error).toContain('ai.roles.assistant');
+    expect(catalogue.resolveRole('assistant')).toBe(enabled ? defaultModel : undefined);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
   it('skips targets whose createModel throws and throws naming role if all fail with failOpen off', () => {
     const good = makeFakeModel('good');
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

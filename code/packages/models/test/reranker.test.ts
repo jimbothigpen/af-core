@@ -7,7 +7,7 @@ import {
   RerankerClient,
   rerankDocuments,
 } from '../src/index.js';
-import { createReranker, type ChatModel } from '@agent-fabric/core/ai';
+import { createReranker } from '@agent-fabric/core/ai';
 
 describe('RerankerClient', () => {
   it('re-exports core reranker guardrail constants', () => {
@@ -803,10 +803,6 @@ describe('core createReranker with RerankerClient', () => {
           { status },
         ),
     });
-  const chat = (content: string): ChatModel => ({
-    model: 'm',
-    complete: async () => ({ model: 'm', content, toolCalls: [], finishReason: 'stop' }),
-  });
   const order = async (reranker: ReturnType<typeof createReranker>) => {
     const result = await reranker.rerank({ query: 'q', documents });
     return { failOpen: result.failOpen, reason: result.reason, order: result.results.map((r) => r.index) };
@@ -816,15 +812,10 @@ describe('core createReranker with RerankerClient', () => {
     expect(await order(createReranker(server(200)))).toEqual({ failOpen: false, order: [3, 2, 1, 0] });
   });
 
-  it('reorders with a chat model whose server refuses /rerank', async () => {
-    const model = chat('{"scores":[{"index":1,"score":1}]}');
-    expect(await order(createReranker(server(404), model))).toEqual({ failOpen: false, order: [1, 0, 2, 3] });
-  });
-
-  it('reports a model that can do neither', async () => {
-    expect(await order(createReranker(server(404), chat('cannot')))).toEqual({
+  it('keeps the input order when the server refuses /rerank', async () => {
+    expect(await order(createReranker(server(404)))).toEqual({
       failOpen: true,
-      reason: 'failed',
+      reason: 'HTTP 404',
       order: [0, 1, 2, 3],
     });
   });
