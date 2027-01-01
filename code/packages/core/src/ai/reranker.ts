@@ -46,6 +46,8 @@ export interface RerankOptions {
   maxDocs?: number;
   /** Override the per-document character cap. */
   maxDocChars?: number;
+  /** Override the minimum-candidate skip threshold (defaults to {@link RERANK_SKIP_THRESHOLD}). */
+  skipThreshold?: number;
   signal?: AbortSignal;
 }
 
@@ -242,7 +244,8 @@ export function createReranker(defaultModel?: RerankEndpoint): Reranker {
         score: 0,
       }));
 
-      if (count <= RERANK_SKIP_THRESHOLD) {
+      const skipThreshold = options.skipThreshold ?? RERANK_SKIP_THRESHOLD;
+      if (count <= skipThreshold) {
         return {
           results: original,
           reranked: false,

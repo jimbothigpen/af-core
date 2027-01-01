@@ -1401,13 +1401,17 @@ function mcpWebhookLines(scan: Scan, bindings: Bindings): number[] {
   return lines;
 }
 
+const serviceAgentsLines = (scan: Scan): number[] => scan.imports
+  .filter((item) => item.module === '@agent-fabric/core/agent' && item.name === 'createServiceAgents')
+  .map((item) => item.line);
+
 /** Entries that a configuration of core also uses, beside an import of one of their names. */
 const CONFIGURED_USE: Readonly<Record<string, (scan: Scan, bindings: Bindings) => number[]>> = {
   'webhook-delivery': mcpWebhookLines,
   // Core's agents call the model of their role through `createFallbackLLM`.
-  'ai-fallback': (scan) => scan.imports
-    .filter((item) => item.module === '@agent-fabric/core/agent' && item.name === 'createServiceAgents')
-    .map((item) => item.line),
+  'ai-fallback': serviceAgentsLines,
+  // Core's agents rank their knowledge entries with `createReranker` when the `reranker` role has a model.
+  reranking: serviceAgentsLines,
 };
 
 // ── browser code ───────────────────────────────────────────────────────────

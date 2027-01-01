@@ -78,7 +78,9 @@ Without the `modelRoles` option, `createServiceAgents` reads that role from the 
 
 The agents call the role through `createFallbackLLM`: when a model call fails or passes the `timeoutMs` of its target, the same call goes to the next saved target. Only the model call is repeated, so a tool that already ran does not run again. To use this, save more than one target for the role, for example `AF_WIKI_ROLE_AGENT='first-model, second-model'`. With your own `modelRoles`, return the model of `roles.resolveRole` (a catalogue of `defineModelRoles`), which holds all targets; a model built from the first target alone has no fallback.
 
-`af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback`. Remove an `alignment.noPlace` entry for it.
+`af-verify --alignment` counts `createServiceAgents` as a use of `ai-fallback` and `reranking`. Remove an `alignment.noPlace` entry for either.
+
+When the `reranker` role has a `/rerank` model (from saved settings, `AF_<SERVICE>_ROLE_RERANKER`, or `modelRoles.resolveReranker` / `modelRoles.resolveRole('reranker')`), the data agent ranks `knowledge` entries against the caller's message with `createReranker` before passing them to the model. A chat model on `reranker` is never called, and any failure or timeout falls back to the original order.
 
 A service with the Providers section saves such targets, so it passes `modelRoles`, an object with `resolveRole(role)`. As in `code/template/src/lib/models.ts`:
 

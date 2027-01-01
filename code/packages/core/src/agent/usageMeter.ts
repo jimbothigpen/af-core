@@ -39,10 +39,11 @@ export function createUsageMeter(): { wrap: (roles: ModelRoles) => ModelRoles; t
   return {
     wrap: (roles) => ({
       ...(roles.getSlot ? { getSlot: (role: string) => roles.getSlot!(role) } : {}),
+      ...(roles.resolveReranker ? { resolveReranker: () => roles.resolveReranker!() } : {}),
       resolveRole: (role) => {
         const model = roles.resolveRole(role);
-        // The guard's tokens are not those of the answering model.
-        if (!model || role === 'pii_guard') return model;
+        // The guard's tokens are not those of the answering model; rerankers are never chat models.
+        if (!model || role === 'pii_guard' || role === 'reranker') return model;
         const metered: ChatModel = {
           model: model.model,
           complete: async (request) => {

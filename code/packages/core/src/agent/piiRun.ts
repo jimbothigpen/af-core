@@ -5,6 +5,7 @@
  */
 
 import type { ChatCompletionResult, ChatMessage, ChatModel } from '../ai/client.js';
+import type { RerankEndpoint } from '../ai/reranker.js';
 import {
   createPiiRestorer,
   escapeRegExp,
@@ -27,7 +28,9 @@ export interface AgentPiiGuard {
 
 /** Model roles of an agent. `getSlot` is what says whether `pii_guard` has a model. */
 export type AgentModelRoles = Pick<RoleCatalogue<string>, 'resolveRole'> &
-  Partial<Pick<RoleCatalogue<string>, 'getSlot'>>;
+  Partial<Pick<RoleCatalogue<string>, 'getSlot'>> & {
+    resolveReranker?: () => RerankEndpoint | undefined;
+  };
 
 /**
  * The guard of the role `pii_guard`, or `undefined` when the role has no model.

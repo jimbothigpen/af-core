@@ -89,7 +89,7 @@ describe('createServiceAgents', () => {
             JSON.stringify({
               results: body.documents.map((_, index) => ({
                 index: body.documents.length - 1 - index,
-                relevance_score: (index + 1) / body.documents.length,
+                relevance_score: (body.documents.length - index) / body.documents.length,
               })),
             }),
           );
@@ -1129,7 +1129,7 @@ describe('createServiceAgents', () => {
     const systemPromptOf = (index = 0): string =>
       String(requests[index]!.messages.find((message) => message.role === 'system')?.content ?? '');
 
-    const skillPositions = (prompt: string) => [
+    const skillPositions = (prompt: string): [number, number, number] => [
       prompt.indexOf('## alpha'),
       prompt.indexOf('## beta'),
       prompt.indexOf('## gamma'),

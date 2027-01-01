@@ -729,7 +729,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         };
         const makeRoutes = (rerankerValue: unknown) =>
           createDataAgentRoutes({
-            db,
+            db: client,
             service: 'wiki',
             tools: [],
             knowledge,
