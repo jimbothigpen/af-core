@@ -110,7 +110,32 @@ describe('af-verify CLI', () => {
     }
   });
 
-  it('does not run the adapters check by default (opt-in until swaps land)', async () => {
+  it('scrubs a nested git service as well as its repository root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'af-verify-cli-nested-'));
+  const web = join(root, 'web');
+  try {
+    mkdirSync(join(web, 'src'), { recursive: true });
+    writeFileSync(join(web, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+    for (const cwd of [root, web]) {
+      expect(spawnSync('git', ['init', '--quiet'], { cwd }).status).toBe(0);
+    }
+    writeFileSync(join(web, 'src/bad.ts'), `const host = "${['10', '9', '9', '9'].join('.')}";\n`);
+    const serviceOnly = await capture(() => main([web, '--only', 'scrub']));
+    expect(serviceOnly.code).toBe(1);
+    const both = await capture(() => main([web, '--repo-root', root, '--only', 'scrub']));
+    expect(both.code).toBe(1);
+    expect(both.stdout).toContain('private-lan-ip');
+    writeFileSync(join(web, 'src/bad.ts'), 'export const ok = 1;\n');
+    writeFileSync(join(root, 'bad.ts'), `const host = "${['10', '9', '9', '9'].join('.')}";\n`);
+    const rootOnly = await capture(() => main([web, '--repo-root', root, '--only', 'scrub']));
+    expect(rootOnly.code).toBe(1);
+    expect(rootOnly.stdout).toContain('private-lan-ip');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('does not run the adapters check by default (opt-in until swaps land)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'af-verify-cli-'));
     mkdirSync(join(dir, 'src/lib/auth'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
