@@ -206,4 +206,57 @@ describe('createAssistantEntryRoutes', () => {
     expect((await handle(post('/other', 'user'))).status).toBe(404);
     expect(offered).toEqual([]);
   });
+
+  it('ranks knowledge entries with the reranker role and falls back on failure', async () => {
+    const knowledge = [
+      { name: 'first', description: 'First', body: 'ONE' },
+      { name: 'second', description: 'Second', body: 'TWO' },
+    ];
+    let shouldFail = false;
+    const rerankCalls: string[] = [];
+    const rerankEndpoint = {
+      async rerank(request: { query: string; documents: readonly string[] }) {
+        rerankCalls.push(request.query);
+        if (shouldFail) throw new Error('RERANK-SECRET 192.0.2.8');
+        return {
+          results: request.documents.map((document, index) => ({ index, document, score: index })).reverse(),
+          skipped: false,
+          failOpen: false,
+        };
+      },
+    };
+    const authorize = (request: Request) => users[request.headers.get('x-user') ?? ''] ?? null;
+    const shared = {
+      db,
+      modelRoles: {
+        resolveRole: (role: string) => (role === 'reranker' ? (rerankEndpoint as never) : model),
+      },
+      authorize,
+      audit: () => undefined,
+      csrf: false as const,
+    };
+    const handle = createAssistantEntryRoutes({
+      settings: { ...shared, schema, manager, env: {}, service: 'wiki' },
+      data: { ...shared, service: 'wiki', tools, knowledge },
+    });
+
+    const okRes = await handle(post('/chat', 'user', { input: 'Use second' }));
+    expect(okRes.status).toBe(200);
+    for await (const _ of parseSse(okRes.body!)) {
+      // drain
+    }
+    expect(rerankCalls).toEqual(['Use second']);
+    const system1 = String(seen[0]!.find((m) => m.role === 'system')?.content ?? '');
+    expect(system1.indexOf('## second')).toBeLessThan(system1.indexOf('## first'));
+
+    seen.length = 0;
+    shouldFail = true;
+    const failRes = await handle(post('/chat', 'user', { input: 'Fallback check' }));
+    expect(failRes.status).toBe(200);
+    for await (const _ of parseSse(failRes.body!)) {
+      // drain
+    }
+    const system2 = String(seen[0]!.find((m) => m.role === 'system')?.content ?? '');
+    expect(system2.indexOf('## first')).toBeLessThan(system2.indexOf('## second'));
+  });
 });
