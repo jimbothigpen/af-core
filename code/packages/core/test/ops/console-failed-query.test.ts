@@ -69,11 +69,11 @@ describe('core console output for a failed query', () => {
     };
     const manager = new ConfigManager({ store, redis, env: {} });
     await manager.load();
-    const unsubscribe = await manager.subscribe();
+    await manager.subscribe();
     fail = true;
     invalidate!('{}');
     await vi.waitFor(() => expect(printed).not.toHaveLength(0));
-    unsubscribe();
+    manager.unsubscribe();
     expectClean('background reload failed');
   });
 

@@ -8,6 +8,7 @@ import {
   REDIS_SUBSCRIBER_OVERRIDES,
   resolveRedisConfig,
 } from './config.js';
+import { redactSensitiveFields } from '../ops/logger.js';
 
 export type RedisRole = 'publisher' | 'subscriber';
 
@@ -158,7 +159,7 @@ export function subscribeChannel(
   const onHandlerError =
     options.onHandlerError ??
     ((error: unknown) => {
-      log(`redis message handler failed channel=${channel}: ${errorMessage(error)}`);
+      log(`redis message handler failed channel=${channel}: ${redactSensitiveFields(errorMessage(error))}`);
     });
   const listener = (receivedChannel: string, message: string) => {
     if (receivedChannel !== channel) return;
@@ -222,7 +223,7 @@ export function createConfigInvalidation(
       const onHandlerError =
         options.onHandlerError ??
         ((error: unknown) => {
-          log(`redis message handler failed channel=${channel}: ${errorMessage(error)}`);
+          log(`redis message handler failed channel=${channel}: ${redactSensitiveFields(errorMessage(error))}`);
         });
       const invokeHandler = (message: string) => {
         try {

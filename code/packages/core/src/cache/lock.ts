@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 
 import { connectWithErrorGuard, type AcquiredPoolClient } from '../db/poolClient.js';
 import type { OnStoreError } from './rateLimit.js';
+import { redactDbError } from '../db/errors.js';
 
 export interface LockHandle {
   /** Monotonically increasing fencing token for this key. */
@@ -284,7 +285,7 @@ class PostgresAdvisoryLock implements Lock {
             clearTimeout(timer);
             timer = undefined;
           }
-          this.log(`postgres advisory lock connection lost key=${key}: ${error.message}`);
+          this.log(`postgres advisory lock connection lost key=${key}: ${redactDbError(error)}`);
         }
         held.release(true);
       };

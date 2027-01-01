@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/core`): a failed database query no longer reaches logs with its SQL and parameters (such as a session token hash). `createLogger`, `publicError` and `redactSensitiveFields` cut text from `Failed query:` on (stack frames after it included) and redact `query` and `params` of any object with a string `query` and an array `params`. Core's own warnings for a configuration reload, logout revocation, database pool or close, advisory lock and MCP skill audit/read hooks now print the fixed `redactDbError` text instead of the raw error.
 - **Non-breaking** (`@agent-fabric/core`): a revoked key row with an `af_live_` prefix, which blocks a central key, can no longer be permanently deleted: `DELETE /api/keys/:id?permanent=true` answers `409` `conflict` ("This entry blocks a central key and cannot be deleted") and the database store's `delete` returns `false`. Before, the deletion let the central key work again while af-keys reported it active. Other revoked keys are deleted as before.
 - **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` scan both the repository root and service directory (including a nested Git repository or submodule), and rule 11 accepts the CI workflow only at the repository root.
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values and thrown endpoint or chat errors, returning a fixed reason or the HTTP status only.

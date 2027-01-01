@@ -31,6 +31,9 @@ import {
   type McpScopeMatcher,
   type McpToolAuditEvent,
 } from './server.js';
+import { redactDbError } from '../db/errors.js';
+import { redactSensitiveFields } from '../ops/logger.js';
+import { errorMessage } from '../ops/error-message.js';
 
 export const SKILL_INDEX_URI = 'skill://index.json';
 export const SKILL_ENTRY_FILE = 'SKILL.md';
@@ -903,7 +906,7 @@ async function auditSkillScopeRefusal(
   } catch (error) {
     console.warn(
       'MCP skill audit hook failed:',
-      error instanceof Error ? error.message : String(error),
+      redactDbError(error),
     );
   }
 }
@@ -1090,7 +1093,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       } catch (error) {
         console.warn(
           'MCP skill onRead hook failed:',
-          error instanceof Error ? error.message : String(error),
+          redactDbError(error),
         );
       }
     }
@@ -1130,7 +1133,7 @@ export async function createSkillProvider(options: SkillProviderOptions): Promis
       } else {
         const skill = skills[i]!;
         console.warn(
-          `skills/list omits unreadable skill ${JSON.stringify(skill.name)}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+          `skills/list omits unreadable skill ${JSON.stringify(skill.name)}: ${redactSensitiveFields(errorMessage(result.reason))}`,
         );
       }
     }
