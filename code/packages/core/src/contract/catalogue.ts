@@ -1473,6 +1473,28 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
     required: false,
   }),
+  entry({
+    id: 'data-agent',
+    area: 'agent',
+    title: 'Built-in data agent with rights-gated tools and delete confirmation',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'DATA_AGENT_DEFINITION',
+        'DATA_AGENT_KEY',
+        'DATA_AGENT_VERSION',
+        'DataAgentForbiddenError',
+        'DataAgentPendingActionError',
+        'DataAgentToolError',
+        'actorCoversRight',
+        'createDataAgent',
+        'dataAgentDefinition',
+      ],
+    },
+    appliesWhen:
+      'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting.',
+    replaces: ['per-service assistant chat loops with hand-rolled rights checks'],
+    required: false,
+  }),
 
   // ── a2a ───────────────────────────────────────────────────────────────────
   entry({

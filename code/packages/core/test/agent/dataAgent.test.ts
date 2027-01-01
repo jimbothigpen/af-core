@@ -326,7 +326,8 @@ describe('createDataAgent runs', () => {
       name: 'delete_page',
       right: 'wiki:data:delete',
       inputSchema: z.object({ id: z.string() }),
-      execute: (args) => {
+      execute: (rawArgs) => {
+        const args = rawArgs as { id: string };
         deleted.push(args.id);
         return { deleted: args.id };
       },
@@ -433,7 +434,8 @@ describe('createDataAgent runs', () => {
           name: 'write_page',
           right: 'wiki:data:write',
           inputSchema: z.object({ title: z.string() }),
-          execute: (args) => {
+          execute: (rawArgs) => {
+            const args = rawArgs as { title: string };
             written.push(args.title);
             return { written: true };
           },

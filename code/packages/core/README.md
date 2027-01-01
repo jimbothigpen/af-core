@@ -282,6 +282,31 @@ with the same output budget as tool results.
 `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
 `runFilesJsonSchema()` for run-file validation and JSON Schema generation.
 
+### Data agent
+
+`createDataAgent({ service, tools, knowledge?, actor, modelRoles, ... })` gives a
+service a built-in data agent that works with its own tools, only as far as the
+signed-in `actor` may, and asks before deleting. `tools` are ordinary
+`AgentTool`s with a `right` (`<service>:<area>:<verb>`) and optional
+`destructive` flag. A tool with no `right` throws `DataAgentToolError` at
+construction, as does a tool whose right is in the settings (`config`), `keys`
+or `rights`/`admin` area, a tool named like a settings-agent tool
+(`list_settings`, `read_setting`, `propose_config_diff`), and a write or delete
+tool marked `readOnly`. For af-keys (`service: 'keys'`) no tool that creates
+keys or changes rights is accepted. `knowledge` is a list of `AgentSkill`
+injected into the system prompt.
+
+Tools the actor's rights do not cover are not sent to the model; a call to one
+is refused as an unknown tool. A tool that deletes (right verb `delete` or
+`destructive: true`) is not executed on the model's call: `run()` returns
+`pendingActions` (and `pendingAction`) with the tool name and validated args,
+and the tool runs only when the same actor calls
+`runner.confirmPendingAction(actionId)` (passing another actor is refused with
+`DataAgentForbiddenError`, an unknown or already run action with
+`DataAgentPendingActionError`). `DATA_AGENT_DEFINITION` holds the built-in
+definition and `dataAgentDefinition({ service, tools })` builds a per-service
+one for `validateBuiltInAgents`.
+
 ### MCP Client
 
 `createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.

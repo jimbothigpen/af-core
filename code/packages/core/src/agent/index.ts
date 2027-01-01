@@ -56,6 +56,28 @@ export type {
 } from './definitionRoutes.js';
 
 export {
+  DATA_AGENT_DEFINITION,
+  DATA_AGENT_KEY,
+  DATA_AGENT_VERSION,
+  DataAgentForbiddenError,
+  DataAgentPendingActionError,
+  DataAgentToolError,
+  actorCoversRight,
+  createDataAgent,
+  dataAgentDefinition,
+} from './dataAgent.js';
+export type {
+  DataAgentActor,
+  DataAgentConfirmedAction,
+  DataAgentDefinitionOptions,
+  DataAgentOptions,
+  DataAgentPendingAction,
+  DataAgentRunner,
+  DataAgentRunResult,
+  DataAgentToolRight,
+} from './dataAgent.js';
+
+export {
   NoModelForRoleError,
   SETTINGS_AGENT_DEFINITION,
   SETTINGS_AGENT_KEY,

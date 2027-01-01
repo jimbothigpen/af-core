@@ -40,6 +40,13 @@ export interface AgentTool<Schema extends z.ZodType = z.ZodType> {
   /** Optional pre-built JSON Schema sent directly to the model instead of converting `inputSchema`. */
   parametersJsonSchema?: Record<string, unknown>;
   readOnly?: boolean;
+  /**
+   * Right this tool needs, as `<service>:<area>:<verb>` (see `@agent-fabric/core/contract`).
+   * The built-in data agent uses it to offer a tool only to actors whose rights cover it.
+   */
+  right?: string;
+  /** Marks a tool that destroys data even when its right verb is not `delete`. */
+  destructive?: boolean;
   // Bivariant parameter position so `AgentTool<SpecificSchema>` is assignable to
   // `AgentTool` (which defaults to `z.ZodType`) without losing author-time types.
   execute: {

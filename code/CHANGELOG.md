@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/agent` exports the built-in data agent (`createDataAgent`, `DATA_AGENT_DEFINITION`, `dataAgentDefinition`, `actorCoversRight`, `DataAgentToolError`, `DataAgentForbiddenError`, `DataAgentPendingActionError`). Each tool declares the `<service>:<area>:<verb>` right it needs; tools the actor's rights do not cover are not offered to the model and are refused if called. Tools whose right is in the settings (`config`), `keys` or `rights`/`admin` area, or that use a settings-agent tool name, are rejected at construction; for af-keys (`keys`) no tool that creates keys or changes rights is accepted. A tool that deletes (right verb `delete` or marked `destructive`) is not run on the model's call: the run returns a pending action whose validated args run only after `confirmPendingAction` by the same actor. A write or delete tool cannot be marked `readOnly`. `knowledge` takes a list of `AgentSkill`.
+
 ## 0.4.27 — 2027-01-01
 
 ### Removed
