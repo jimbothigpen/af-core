@@ -364,6 +364,30 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect((await queryDecisionRows(client))[0]!.status).toBe('pending');
     });
 
+    it.each([
+      ['truncated by the model', '{"id":"p1', z.object({ id: z.string() })],
+      ['unparseable and accepted by the schema', 'id=p1', z.unknown()],
+      ['too long for the tool result', JSON.stringify({ id: 'p'.repeat(30_000) }), z.object({ id: z.string() })],
+    ])('answers an error for a delete whose arguments are %s', async (_name, args, inputSchema) => {
+      const server = await startFakeModelServer((req) =>
+        req.messages.some((message) => message.role === 'tool')
+          ? { content: 'Done.' }
+          : { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'delete_page', arguments: args } }] },
+      );
+      closers.push(server.close);
+      const deleted: string[] = [];
+      const { route } = setup(server.baseUrl, [{ ...deletePageTool(deleted), inputSchema }]);
+
+      const response = await route(post('/chat', 'alice', { input: 'Delete page p1' }));
+      const events = await readSseEvents(response);
+
+      expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
+      expect(JSON.stringify(events)).not.toContain('Done.');
+      expect(events.some((event) => event.type === 'done' || event.type === 'pending_action')).toBe(false);
+      expect(await queryDecisionRows(client)).toEqual([]);
+      expect(deleted).toEqual([]);
+    });
+
     it('refuses an expired pending action after 15 minutes', async () => {
       let currentMs = 1_700_000_000_000;
       const server = await deleteServer();
