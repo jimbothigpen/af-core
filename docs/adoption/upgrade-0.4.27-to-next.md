@@ -243,6 +243,12 @@ Add the routes as `code/template/src/app/api/openapi.json/route.ts` does: `build
 
 For a service that runs `af-verify --alignment`:
 
+### Own-work alignment and always-required parts
+
+- **Optional capabilities (`not-applicable`)**: `af-verify --alignment` asks for an optional core capability only when the service's own code does that work. When no such work exists, the entry is `not-applicable` and needs no `alignment.noPlace` or `alignment.exceptions` entry; remove any old `noPlace` or `exceptions` entries for absent work (the check reports them as removable). As soon as a service adds that work, the check asks for the core part.
+- **Always-required parts**: Parts every `af-` service must have are always required, used yet or not: embedded agents (`agent-runner`, `agent-sse`, `agent-definitions`, `settings-agent`, `data-agent`), chat and model lists (`ui-assistant`, `protocol-handlers`, `model-providers`, `model-catalogue`, `model-provider-routes`, `model-role-routes`), A2A (`a2a-server`), and settings for all inference and helper models including reranker, speech, and OCR (`ai-roles`, `settings-schema`, `settings-store`, `settings-routes`, `ui-settings-page`, `models-rerank`, `model-specialists`), plus `required: true` contract/auth/ops parts.
+- **Catalogue use in tests & parse errors**: `capability-catalogue` usage in test files counts as `used`, and unparseable source files fail `--alignment` closed.
+
 ### Breaking: `alignment.noPlace` takes only ids on core's allow-list
 
 Every other `alignment.noPlace` entry now fails, whatever its text. Only these ids may be `noPlace`:
