@@ -503,6 +503,11 @@ async function loadOwnedPendingAction(
   if (!row || !action || row.agent !== DATA_AGENT_KEY || row.version !== DATA_AGENT_VERSION || action.service !== options.service) {
     return apiError(404, 'not_found', 'Pending action not found', { headers: NO_STORE_HEADERS });
   }
+  if (step === 'confirm' && !actor.subject) {
+    return apiError(403, 'forbidden', 'Confirming an action needs an actor with a subject', {
+      headers: NO_STORE_HEADERS,
+    });
+  }
   if (row.subject !== (actor.subject ?? '')) {
     return apiError(403, 'forbidden', 'This pending action belongs to another user', {
       headers: NO_STORE_HEADERS,
