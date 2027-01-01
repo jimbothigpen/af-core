@@ -204,6 +204,50 @@ describe('rule 9: addresses', () => {
     expect(checkRepo(dir).findings).toEqual([]);
   });
 
+  const agentsImport = "import { createServiceAgents } from '@agent-fabric/core/agent';\n";
+  const lib = `${agentsImport}const agents = createServiceAgents({} as never);
+export const listModels = (request: Request) => agents.models(request);
+export const other = () => new Response();
+export async function handle(address: 'models' | 'agentCard', request: Request) {
+  return agents[address](request);
+}
+`;
+  const models = 'src/app/api/v1/models/route.ts';
+
+  it.each([
+    ['directly', `${agentsImport}const agents = createServiceAgents({} as never);\nexport const GET = agents.models;\n`],
+    ['destructured', `${agentsImport}export const { models: GET } = createServiceAgents({} as never);\n`],
+    ['through a function of a local module', "export { listModels as GET } from '@/lib/agents';\n"],
+    ['by name through a local module', "import { handle } from '@/lib/agents';\nexport async function GET(r: Request) {\n  return handle('models', r);\n}\n"],
+  ])('accepts a handler of createServiceAgents taken %s', (_, route) => {
+    const dir = service();
+    put(dir, 'src/lib/agents.ts', lib);
+    put(dir, models, route);
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+
+  it.each([
+    ['only imports createServiceAgents', `${agentsImport}export async function GET() {\n  return new Response();\n}\n`],
+    ['only imports the protocol handler', "import { createModelsHandler } from '@agent-fabric/core/protocol';\nexport async function GET() {\n  return new Response();\n}\n"],
+    ['creates the agents but answers itself', `${agentsImport}createServiceAgents({} as never);\nexport async function GET() {\n  return new Response();\n}\n`],
+    ['only imports the local module', "import { listModels } from '@/lib/agents';\nexport async function GET() {\n  return new Response();\n}\n"],
+    ['uses something else of the local module', "export { other as GET } from '@/lib/agents';\n"],
+    ['takes another address', "import { handle } from '@/lib/agents';\nexport const GET = (r: Request) => handle('agentCard', r);\n"],
+    ['takes a createServiceAgents of its own', "const createServiceAgents = () => ({ models: () => new Response() });\nexport const GET = createServiceAgents().models;\n"],
+    ['answers one of its methods itself', "export { listModels as GET } from '@/lib/agents';\nexport async function POST() {\n  return new Response();\n}\n"],
+  ])('flags a route that %s', (_, route) => {
+    const dir = service();
+    put(dir, 'src/lib/agents.ts', lib);
+    put(dir, models, route);
+    expect(found(checkRepo(dir))).toEqual([`9 ${models}`]);
+  });
+
+  it('flags /api/ag-ui/{mode} served by createServiceAgents, which does not serve it', () => {
+    const dir = service();
+    put(dir, 'src/app/api/ag-ui/[mode]/route.ts', `${agentsImport}export const POST = createServiceAgents({} as never).agui;\n`);
+    expect(found(checkRepo(dir))).toEqual(['9 src/app/api/ag-ui/[mode]/route.ts']);
+  });
+
   it('flags own implementations of the protocol addresses', () => {
     const dir = service();
     put(dir, 'src/app/api/v1/chat/completions/route.ts', 'export async function POST() {}\n');

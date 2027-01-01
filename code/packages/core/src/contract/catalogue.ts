@@ -1389,6 +1389,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service runs an autonomous tool-calling LLM agent loop.',
     replaces: ['custom tool-calling while loops', '@langchain/langgraph'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'agent-sse',
@@ -1407,6 +1408,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service streams agent events over Server-Sent Events.',
     replaces: ['eventsource-parser', 'custom ReadableStream SSE encoders'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'agent-run-files',
@@ -1473,6 +1475,34 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
     required: false,
   }),
+  entry({
+    id: 'data-agent',
+    area: 'agent',
+    title: 'Built-in data agent with rights-gated tools, delete confirmation, one Assistant entry and one-call mounting, including protocol and A2A addresses',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'DATA_AGENT_DEFINITION',
+        'DATA_AGENT_KEY',
+        'DATA_AGENT_VERSION',
+        'DEFAULT_DATA_AGENT_ACTION_TTL_MS',
+        'DataAgentForbiddenError',
+        'DataAgentPendingActionError',
+        'DataAgentToolError',
+        'actorCoversRight',
+        'buildDataAgentOpenApiRoutes',
+        'createAssistantEntryRoutes',
+        'createDataAgent',
+        'createDataAgentHandlers',
+        'createDataAgentRoutes',
+        'createServiceAgents',
+        'dataAgentDefinition',
+      ],
+    },
+    appliesWhen:
+      'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting, behind the same Assistant as the settings agent, also over chat completions, AG-UI and A2A.',
+    replaces: ['per-service assistant chat loops with hand-rolled rights checks'],
+    required: false,
+  }),
 
   // ── a2a ───────────────────────────────────────────────────────────────────
   entry({
@@ -1497,6 +1527,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
     replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
 
   // ── protocol ──────────────────────────────────────────────────────────────
@@ -1510,6 +1541,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
     replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
     required: false,
+    includedIn: ['createServiceAgents'],
   }),
 
   // ── ui / next / tailwind / icons ──────────────────────────────────────────

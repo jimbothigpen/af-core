@@ -14,7 +14,6 @@ import {
   PageHeader,
   ThemeToggleButton,
   cx,
-  isAdminSession,
   userLabel,
   type NavItem,
   type SuiteUser,
@@ -163,10 +162,10 @@ const ASSISTANT_NAV_ITEM: ServiceShellNavItem = {
 };
 
 /**
- * Assistant last, Settings not in the list. Admins get the Assistant entry (the
- * settings agent) without the service declaring it.
+ * Assistant last, Settings not in the list. Every signed-in person gets the
+ * Assistant entry without the service declaring it.
  */
-function orderServiceNav(nav: readonly ServiceShellNavItem[], isAdmin: boolean): ServiceShellNavItem[] {
+function orderServiceNav(nav: readonly ServiceShellNavItem[], signedIn: boolean): ServiceShellNavItem[] {
   const primary: ServiceShellNavItem[] = [];
   const assistant: ServiceShellNavItem[] = [];
   for (const item of nav) {
@@ -177,7 +176,7 @@ function orderServiceNav(nav: readonly ServiceShellNavItem[], isAdmin: boolean):
       primary.push(item);
     }
   }
-  if (isAdmin && assistant.length === 0) assistant.push(ASSISTANT_NAV_ITEM);
+  if (signedIn && assistant.length === 0) assistant.push(ASSISTANT_NAV_ITEM);
   return [...primary, ...assistant];
 }
 
@@ -385,7 +384,7 @@ export function ServiceShell({
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
-  const orderedNav = orderServiceNav(nav, isAdminSession(session));
+  const orderedNav = orderServiceNav(nav, user !== null);
   const resolvedActiveId = resolveActiveNavId(orderedNav, pathname);
   const normalizedPath = normalizePath(pathname);
   const isSettingsActive =

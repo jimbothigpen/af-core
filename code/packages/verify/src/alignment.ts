@@ -1161,7 +1161,7 @@ function hasDirective({ ast }: Source, directive: string): boolean {
 }
 
 /** Directory, with a trailing slash, of the nearest `package.json` above a file; empty for the service itself. */
-function packageRoot(file: string, files: ReadonlySet<string>): string {
+export function packageRoot(file: string, files: ReadonlySet<string>): string {
   for (let dir = dirname(file); dir !== '.'; dir = dirname(dir)) {
     if (files.has(`${dir}/package.json`)) return `${dir}/`;
   }

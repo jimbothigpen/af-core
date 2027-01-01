@@ -8,9 +8,11 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { complete, names, parseExceptions, type Exception } from './alignment.js';
+import type * as ts from 'typescript';
+import { complete, names, parseExceptions, parseSources, type Exception } from './alignment.js';
 import type { CheckFn, CheckResult } from './exec.js';
 
 export interface RepoFinding {
@@ -64,13 +66,29 @@ const ALIASES: Record<string, string> = {
   'api-keys': 'keys', api_keys: 'keys', apikeys: 'keys', 'audit-log': 'audit', 'audit-logs': 'audit',
   healthz: 'health', readyz: 'ready',
 };
-/** Protocol addresses core owns, and the handler of `@agent-fabric/core/protocol` each is served by. */
-const PROTOCOL_ADDRESSES: Record<string, string> = {
-  'v1/chat/completions': 'createChatCompletionsHandler',
-  'v1/models': 'createModelsHandler',
-  'ag-ui': 'createAgUiHandler',
-  'ag-ui/[]': 'createAgUiHandler',
+/** Where core's handler of a protocol address comes from. */
+export interface CoreHandler {
+  /** The subpath of core that has the handlers. */
+  module: string;
+  /** The exports of it that answer the address. */
+  handlers: readonly string[];
+  /** The property of the result of `createServiceAgents`, when it serves the address. */
+  agent?: string;
+}
+
+const protocol = (handler: string, agent?: string): CoreHandler =>
+  ({ module: '@agent-fabric/core/protocol', handlers: [handler], ...(agent ? { agent } : {}) });
+
+/** Protocol addresses core owns. */
+const PROTOCOL_ADDRESSES: Record<string, CoreHandler> = {
+  'v1/chat/completions': protocol('createChatCompletionsHandler', 'chatCompletions'),
+  'v1/models': protocol('createModelsHandler', 'models'),
+  'ag-ui': protocol('createAgUiHandler', 'agui'),
+  'ag-ui/[]': protocol('createAgUiHandler'),
 };
+/** Exports of a route file that answer a request; `default` is the pages router. */
+const REQUEST_EXPORTS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'default']);
+const require = createRequire(import.meta.url);
 const ALIAS_RE = new RegExp(`(?<![\\w.-])/api/(${Object.keys(ALIASES).join('|')})(?![\\w-])`);
 const SKIPPED_DIRS = new Set(['.git', '.next', '.venv', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor', 'venv', '__pycache__']);
 const SOURCE_EXTENSIONS = new Set(['.cjs', '.go', '.js', '.jsx', '.mjs', '.py', '.rs', '.sh', '.ts', '.tsx']);
@@ -265,23 +283,192 @@ function localImport(dir: string, from: string, specifier: string): string | und
   return undefined;
 }
 
-/** Whether the route, or a local module it imports, takes `handler` from `@agent-fabric/core/protocol`. */
-function usesCoreHandler(dir: string, route: string, handler: string): boolean {
-  const imported = new RegExp(`^[ \\t]*(?:import|export)\\s*\\{[^}]*\\b${handler}\\b[^}]*\\}\\s*from\\s*['"]@agent-fabric/core/protocol['"]`, 'm');
-  const seen = new Set([route]);
-  const queue = [route];
-  for (const file of queue) {
-    const text = (read(dir, file) ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
-    if (imported.test(text)) return true;
-    for (const match of text.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)) {
-      const next = localImport(dir, file, match[1]!);
-      if (next && !seen.has(next)) {
-        seen.add(next);
-        queue.push(next);
+/** What a name stands for: a declaration of a file, or something imported. */
+type Target = { node: ts.Node } | { file: string; module: string; name: string };
+/** What is looked for: the route's core handler, or the result of `createServiceAgents`. */
+type Wanted = 'handler' | 'agents';
+
+/**
+ * Whether what the route exports uses core's handler: one of
+ * `core.module`, or the address of the result of
+ * `createServiceAgents`, directly or through local modules. Importing either
+ * without using it does not count. Every exported request method has to.
+ */
+export function usesCoreHandler(dir: string, route: string, core: CoreHandler): boolean {
+  const t = require('typescript') as typeof ts;
+  const parsed = new Map<string, ts.SourceFile | undefined>();
+  const parse = (file: string): ts.SourceFile | undefined => {
+    if (!parsed.has(file)) parsed.set(file, parseSources(dir, [file])[0]?.ast);
+    return parsed.get(file);
+  };
+  const literal = (node: ts.Node | undefined): string | undefined =>
+    node && t.isStringLiteralLike(node) ? node.text : undefined;
+  const has = (node: ts.Node, kind: ts.SyntaxKind): boolean =>
+    t.canHaveModifiers(node) && (t.getModifiers(node)?.some((modifier) => modifier.kind === kind) ?? false);
+
+  /** The identifier or binding element that declares `name` in a binding. */
+  function bound(binding: ts.BindingName, name: string): ts.Node | undefined {
+    if (t.isIdentifier(binding)) return binding.text === name ? binding.parent : undefined;
+    for (const element of binding.elements) {
+      const found = t.isBindingElement(element) ? bound(element.name, name) : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  function declared(file: string, statements: readonly ts.Statement[], name: string): Target | undefined {
+    for (const statement of statements) {
+      if (t.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          const node = bound(declaration.name, name);
+          if (node) return { node };
+        }
+      } else if ((t.isFunctionDeclaration(statement) || t.isClassDeclaration(statement)) && statement.name?.text === name) {
+        return { node: statement };
+      } else if (t.isImportDeclaration(statement) && !statement.importClause?.isTypeOnly) {
+        const module = literal(statement.moduleSpecifier)!;
+        const clause = statement.importClause;
+        if (clause?.name?.text === name) return { file, module, name: 'default' };
+        const bindings = clause?.namedBindings;
+        const element = bindings && t.isNamedImports(bindings)
+          ? bindings.elements.find((item) => !item.isTypeOnly && item.name.text === name)
+          : undefined;
+        if (element) return { file, module, name: (element.propertyName ?? element.name).text };
       }
     }
+    return undefined;
   }
-  return false;
+
+  function lookup(id: ts.Identifier): Target | undefined {
+    const file = id.getSourceFile().fileName;
+    for (let scope: ts.Node = id.parent; scope; scope = scope.parent) {
+      if (t.isFunctionLike(scope) && scope.parameters.some((parameter) => bound(parameter.name, id.text))) return undefined;
+      if (t.isSourceFile(scope) || t.isBlock(scope) || t.isModuleBlock(scope) || t.isCaseOrDefaultClause(scope)) {
+        const found = declared(file, scope.statements, id.text);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  }
+
+  /** The names a file exports, each with what it stands for. */
+  function exportsOf(file: string, seen = new Set<string>()): Map<string, Target> {
+    const found = new Map<string, Target>();
+    const source = parse(file);
+    if (!source || seen.has(file)) return found;
+    seen.add(file);
+    for (const statement of source.statements) {
+      if (t.isExportAssignment(statement)) {
+        found.set('default', { node: statement.expression });
+      } else if (t.isExportDeclaration(statement)) {
+        if (statement.isTypeOnly) continue;
+        const module = literal(statement.moduleSpecifier);
+        const clause = statement.exportClause;
+        if (clause && t.isNamedExports(clause)) {
+          for (const element of clause.elements) {
+            if (element.isTypeOnly) continue;
+            const name = (element.propertyName ?? element.name).text;
+            const target = module ? { file, module, name } : declared(file, source.statements, name);
+            if (target) found.set(element.name.text, target);
+          }
+        } else if (!clause && module) {
+          const next = localImport(dir, file, module);
+          if (next) for (const [name, target] of exportsOf(next, seen)) found.set(name, target);
+        }
+      } else if (has(statement, t.SyntaxKind.ExportKeyword)) {
+        if (t.isVariableStatement(statement)) {
+          const add = (binding: ts.BindingName): void => {
+            if (t.isIdentifier(binding)) found.set(binding.text, { node: binding.parent });
+            else for (const element of binding.elements) if (t.isBindingElement(element)) add(element.name);
+          };
+          for (const declaration of statement.declarationList.declarations) add(declaration.name);
+        } else if (t.isFunctionDeclaration(statement) || t.isClassDeclaration(statement)) {
+          const name = has(statement, t.SyntaxKind.DefaultKeyword) ? 'default' : statement.name?.text;
+          if (name) found.set(name, { node: statement });
+        }
+      }
+    }
+    return found;
+  }
+
+  /** The declaration behind a target, following imports of local modules. */
+  function declaration(target: Target | undefined): ts.Node | undefined {
+    const seen = new Set<string>();
+    while (target && !('node' in target)) {
+      const next = localImport(dir, target.file, target.module);
+      if (!next || seen.has(`${next} ${target.name}`)) return undefined;
+      seen.add(`${next} ${target.name}`);
+      target = exportsOf(next).get(target.name);
+    }
+    return target?.node;
+  }
+
+  function reaches(target: Target, wanted: Wanted, seen: Set<ts.Node>): boolean {
+    if (!('node' in target)) {
+      if (wanted === 'agents' && target.module === '@agent-fabric/core/agent') return target.name === 'createServiceAgents';
+      if (wanted === 'handler' && target.module === core.module) return core.handlers.includes(target.name);
+    }
+    const node = declaration(target);
+    if (!node || seen.has(node)) return false;
+    seen.add(node);
+    // A destructured name also depends on what is taken apart.
+    let outer = node;
+    while (t.isBindingElement(outer)) outer = outer.parent.parent;
+    return contains(node, wanted, seen) ||
+      (outer !== node && t.isVariableDeclaration(outer) && !!outer.initializer && contains(outer.initializer, wanted, seen));
+  }
+
+  function contains(node: ts.Node, wanted: Wanted, seen: Set<ts.Node>): boolean {
+    if (t.isTypeNode(node)) return false;
+    if (wanted === 'handler' && core.agent && takesAddress(node, core.agent)) return true;
+    if (t.isIdentifier(node) && isReference(node)) {
+      const target = lookup(node);
+      if (target && reaches(target, wanted, seen)) return true;
+    }
+    return node.forEachChild((child) => contains(child, wanted, seen) || undefined) ?? false;
+  }
+
+  /** Whether an identifier reads a value, rather than naming a property. */
+  function isReference(id: ts.Identifier): boolean {
+    const parent = id.parent;
+    if (t.isBindingElement(parent)) return parent.propertyName !== id;
+    return !((t.isPropertyAccessExpression(parent) || t.isPropertyAssignment(parent) || t.isMethodDeclaration(parent)) &&
+      parent.name === id);
+  }
+
+  const fromAgents = (node: ts.Node): boolean => contains(node, 'agents', new Set());
+
+  /** `agents.models`, `const { models } = agents`, or `f('models')` where `f` reads `agents[name]`. */
+  function takesAddress(node: ts.Node, address: string): boolean {
+    if (t.isPropertyAccessExpression(node)) return node.name.text === address && fromAgents(node.expression);
+    if (t.isElementAccessExpression(node)) {
+      return literal(node.argumentExpression) === address && fromAgents(node.expression);
+    }
+    if (t.isBindingElement(node)) {
+      const key = node.propertyName ?? node.name;
+      const from = node.parent.parent;
+      return t.isIdentifier(key) && key.text === address && t.isVariableDeclaration(from) &&
+        !!from.initializer && fromAgents(from.initializer);
+    }
+    if (!t.isCallExpression(node) || !t.isIdentifier(node.expression)) return false;
+    const index = node.arguments.findIndex((argument) => literal(argument) === address);
+    if (index < 0) return false;
+    let called = declaration(lookup(node.expression));
+    if (called && t.isVariableDeclaration(called)) called = called.initializer;
+    if (!called || !t.isFunctionLike(called)) return false;
+    const parameter = called.parameters[index]?.name;
+    if (!parameter || !t.isIdentifier(parameter)) return false;
+    const selects = (inner: ts.Node): boolean =>
+      (t.isElementAccessExpression(inner) && t.isIdentifier(inner.argumentExpression) &&
+        inner.argumentExpression.text === parameter.text && fromAgents(inner.expression)) ||
+      (inner.forEachChild((child) => selects(child) || undefined) ?? false);
+    return selects(called);
+  }
+
+  const exported = [...exportsOf(route)];
+  const requests = exported.filter(([name]) => REQUEST_EXPORTS.has(name));
+  const uses = ([, target]: [string, Target]): boolean => reaches(target, 'handler', new Set());
+  return requests.length > 0 ? requests.every(uses) : exported.some(uses);
 }
 
 function checkAddresses(dir: string, add: Add): void {
@@ -293,9 +480,9 @@ function checkAddresses(dir: string, add: Add): void {
         .filter((segment) => segment && segment !== 'index' && !/^(\(.*\)|@.*)$/.test(segment));
       const address = segments.map((segment) => (/^\[[^.\]]+\]$/.test(segment) ? '[]' : segment)).join('/');
       if (Object.hasOwn(PROTOCOL_ADDRESSES, address)) {
-        const handler = PROTOCOL_ADDRESSES[address]!;
-        if (!usesCoreHandler(dir, file, handler)) {
-          add(9, file, `own /api/${segments.join('/').replace('[', '{').replace(']', '}')}`, `${handler} of @agent-fabric/core/protocol`);
+        const core = PROTOCOL_ADDRESSES[address]!;
+        if (!usesCoreHandler(dir, file, core)) {
+          add(9, file, `own /api/${segments.join('/').replace('[', '{').replace(']', '}')}`, `${core.handlers.join(' or ')} of ${core.module}`);
         }
       } else {
         const problem = addressProblem(segments);

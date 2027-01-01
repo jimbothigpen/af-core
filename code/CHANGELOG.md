@@ -19,6 +19,27 @@
 - **Non-breaking** (`@agent-fabric/verify`): with `--repo-root`, `scrub` and `local-state` also scan the repository root, and rule 11 accepts the CI workflow only at the repository root.
 - **Non-breaking** (`@agent-fabric/core`): `createReranker` strips server bodies and network error text from endpoint `reason` values, keeping the HTTP status only.
 - **Non-breaking** (`@agent-fabric/core`): an empty `REDIS_PASSWORD` or `REDIS_SENTINEL_PASSWORD` is read as unset, so login keeps denying when that Redis is down instead of counting per process. A standalone Redis setting with only a `port` is accepted as localhost on that port, by the settings save and test and by the guarded cache.
+### Changed
+
+- **Breaking** (`@agent-fabric/verify`): the new default check `agent-surfaces` fails a service with a web interface on core that does not serve the Assistant with the settings and data agents, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and the agent card with core's handlers (`createServiceAgents`, or the same handlers taken from core directly). Mount them, or add an operator-approved exception to `agentSurfaces.exceptions` in `af-verify.json`.
+- **Breaking** (`@agent-fabric/verify`): rule 9 accepts `/api/v1/chat/completions`, `/api/v1/models` and `/api/ag-ui` served by `createServiceAgents`, directly or through a local module. A protocol route that imports a core handler without using it, or answers one of its request methods itself, is now reported.
+- **Non-breaking** (`@agent-fabric/core`): in the capability catalogue, `createServiceAgents` counts as a use of `a2a-server`, `protocol-handlers`, `agent-runner` and `agent-sse`, so `af-verify --alignment` no longer asks for an answer to them.
+- **Non-breaking** (`@agent-fabric/core`): `ServiceShell` shows the Assistant link to every signed-in person, no longer only to administrators. A service without `createAssistantEntryRoutes` or `createServiceAgents` behind `/assistant` then shows people who may not configure a page that refuses their messages.
+- **Breaking** (af-template): the agents are mounted with `createServiceAgents`, with `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and the agent card. Signed-in people may read, create and (after confirming) delete examples. API keys need `template:data:read|write|delete`; a key with only `template:config:write` is answered at the Assistant for settings messages only.
+
+- **Breaking** (`@agent-fabric/core`): `AssistantPage` is the one Assistant for every signed-in person, no longer only for administrators, and shows pending data actions with Confirm and Reject. Mount `createAssistantEntryRoutes` at its `basePath`; with only `createAssistantRoutes`, people who may not configure get a refusal when they send a message.
+
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `createServiceAgents` also returns `chatCompletions`, `models`, `agui`, `a2a` and `agentCard`, answered by the Assistant with the caller's rights. A delete or settings change comes back pending and is confirmed only at the Assistant. New option `publicUrl` for the agent card.
+
+- **Non-breaking** (`@agent-fabric/core`): `createServiceAgents({ service, tools, knowledge, db, settings, auth, audit })` mounts `/api/assistant` and `/api/agents` with the settings and data agents in one call. `createDataAgentRoutes` takes `agentSettings`, so a data agent turned off in Settings > Agents refuses chat and confirm and uses its saved additional instructions.
+
+- **Non-breaking** (`@agent-fabric/core`): `createAssistantEntryRoutes` serves one Assistant: a message about settings from a person who may configure goes to the settings agent, every other message to the data agent. The choice uses the person's own message only (English settings words or a full setting key).
+
+- **Non-breaking** (`@agent-fabric/core`): data agent HTTP handlers and router (`createDataAgentHandlers`, `createDataAgentRoutes`) stream chat over SSE and confirm/reject database-backed pending delete or destructive-write actions. Actions belong to the requesting actor and tenant, expire after 15 minutes, and require current rights again at confirmation. Atomic decision consumption prevents duplicate execution, including concurrent confirmations; failed executions remain consumed. Includes CSRF checks, decision audit entries, PostgreSQL/SQLite support using `af_agent_decisions`, and `buildDataAgentOpenApiRoutes`.
+
+- **Non-breaking** (`@agent-fabric/core`): `@agent-fabric/core/agent` exports the built-in data agent (`createDataAgent`, `DATA_AGENT_DEFINITION`, `dataAgentDefinition`, `actorCoversRight`, `DataAgentToolError`, `DataAgentForbiddenError`, `DataAgentPendingActionError`). Each tool declares the `<service>:<area>:<verb>` right it needs; tools the actor's rights do not cover are not offered to the model and are refused if called. Tools whose right is in the settings (`config`), `keys` or `rights`/`admin` area, or that use a settings-agent tool name, are rejected at construction; for af-keys (`keys`) no tool that creates keys or changes rights is accepted. A tool that deletes (right verb `delete` or marked `destructive`) is not run on the model's call: the run returns a pending action whose validated args run only after `confirmPendingAction` by the same actor. A write or delete tool cannot be marked `readOnly`. `knowledge` takes a list of `AgentSkill`.
 
 ## 0.4.27 — 2027-01-01
 

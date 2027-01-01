@@ -61,6 +61,11 @@ function namesInSource(): Set<string> {
     'TASK_STATE_SUBMITTED',
     'TASK_STATE_WORKING',
     'RUN_ERROR',
+    'RUN_FINISHED',
+    'RUN_STARTED',
+    'TEXT_MESSAGE_CONTENT',
+    'TEXT_MESSAGE_END',
+    'TEXT_MESSAGE_START',
   ]);
   const patterns = [
     /['"`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)['"`]/g,

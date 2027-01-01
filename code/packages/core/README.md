@@ -300,6 +300,138 @@ with the same output budget as tool results.
 `BriefFileSchema`, `ProxyFileSchema`, `TokenFileSchema`, and
 `runFilesJsonSchema()` for run-file validation and JSON Schema generation.
 
+### Data agent
+
+`createDataAgent({ service, tools, knowledge?, actor, modelRoles, ... })` gives a
+service a built-in data agent that works with its own tools, only as far as the
+signed-in `actor` may, and asks before deleting. `tools` are ordinary
+`AgentTool`s with a `right` (`<service>:<area>:<verb>`) and optional
+`destructive` flag. A tool with no `right` throws `DataAgentToolError` at
+construction, as does a tool whose right is in the settings (`config`), `keys`
+or `rights`/`admin` area, a tool named like a settings-agent tool
+(`list_settings`, `read_setting`, `propose_config_diff`), and a write or delete
+tool marked `readOnly`. For af-keys (`service: 'keys'`) no tool that creates
+keys or changes rights is accepted. `knowledge` is a list of `AgentSkill`
+injected into the system prompt.
+
+Tools the actor's rights do not cover are not sent to the model; a call to one
+is refused as an unknown tool. A tool that deletes (right verb `delete` or
+`destructive: true`) is not executed on the model's call: `run()` returns
+`pendingActions` (and `pendingAction`) with the tool name and validated args,
+and the tool runs only when the same actor calls
+`runner.confirmPendingAction(actionId)` (passing another actor is refused with
+`DataAgentForbiddenError`, an unknown or already run action with
+`DataAgentPendingActionError`). `DATA_AGENT_DEFINITION` holds the built-in
+definition and `dataAgentDefinition({ service, tools })` builds a per-service
+one for `validateBuiltInAgents`.
+
+### Data agent HTTP routes
+
+`createDataAgentRoutes({ db, service, tools, modelRoles, authorize, audit })` and
+`createDataAgentHandlers` expose `POST /api/data-agent/chat` (JSON `{ input }`,
+SSE), `POST /api/data-agent/actions/{id}/confirm`, and
+`POST /api/data-agent/actions/{id}/reject`. `basePath` changes the prefix;
+`buildDataAgentOpenApiRoutes` describes these endpoints. Run core migrations first.
+
+Chat requires `<service>:data:read` (`requiredRight` overrides it). Authentication
+must return the current actor on every request. Delete and `destructive` tools
+produce `pending_action` SSE events with `id`, `tool`, validated `args`, and
+`expiresAt`. Ordinary non-destructive writes still run directly, as in
+`createDataAgent`; mark writes `destructive: true` when they need confirmation.
+Pending actions live in `af_agent_decisions` on PostgreSQL or SQLite, survive
+route recreation, belong to the requesting subject and tenant, and expire after
+15 minutes (`actionTtlMs` overrides it).
+
+Confirmation rechecks current actor rights, tool right, and input schema before
+atomically consuming the decision. Concurrent or later confirmations cannot run
+it again. Consumption precedes execution: failed or interrupted executions cannot
+be retried with the same id; `applied` means confirmation was consumed, not proof
+that external effects succeeded. Confirmation returns `{ actionId, tool, args,
+ok, output?, error? }`. Rejection never runs the tool. Both decisions emit audit
+entries (`data_agent_action.confirm` / `.reject`); audit failures call `onError`
+without reopening consumed actions. CSRF checks apply by default; configure
+`csrf` consistently with service authentication. Decisions use the same 90-day
+retention default as the settings assistant (`retentionDays` overrides it).
+
+### One Assistant
+
+`createAssistantEntryRoutes({ settings, data, basePath? })` puts one address
+(default `/api/assistant`) in front of both agents; `settings` and `data` take the
+options of `createAssistantRoutes` and `createDataAgentRoutes`. It serves
+`POST /chat`, `POST /proposals/{id}/apply|reject` and
+`POST /actions/{id}/confirm|reject`. `AssistantPage` uses these addresses, so a
+service that shows the page mounts this router.
+
+The agent is chosen once per message from the person's own `input`, never from
+history, stored values or tool results. A message goes to the settings agent when
+it contains "setting(s)", "config", "configure" or "configuration", or names a
+setting by its full key, and `settings.authorize` returns a person who may
+configure the service. Every other message, including a settings question from
+someone who may not configure, goes to the data agent, which has no settings
+tool. The words are English; a settings request phrased without them goes to the
+data agent, so the person has to name the settings.
+
+For OpenAPI, combine `buildAssistantOpenApiRoutes()` with the `actions` routes of
+`buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' })`.
+
+### Both agents in one call
+
+`createServiceAgents` wires the settings agent and the data agent. Beyond its db,
+settings, auth and audit objects a service declares only `tools` and `knowledge`:
+
+```ts
+const { assistant, agents, chatCompletions, models, agui, a2a, agentCard } = createServiceAgents({
+  service: 'af-wiki', // tool rights use the short name, `wiki:data:read`
+  tools,
+  knowledge,
+  db,
+  settings: { schema: settingsSchema, manager },
+  auth: { authorize, csrf },
+  audit: createDbAuditStore(db),
+});
+```
+
+`assistant` serves `/api/assistant/*` (see One Assistant) and `agents` serves
+`GET /api/agents` and `PATCH /api/agents/{key}` for the agents `settings` and
+`data`. Run core migrations first. A tool the data agent may not have throws
+`DataAgentToolError` here. For af-keys a tool with a right in the `keys`,
+`rights` or `config` area is such a tool; the check rests on the right the tool
+declares, so a tool that creates keys or changes rights must declare it there.
+
+Turning the data agent off in Settings > Agents refuses its chat and confirm
+(`409 agent_disabled`); rejecting a pending action still works. Its saved
+additional instructions are used.
+
+Without `modelRoles`, the role `agent` is read from the saved settings or
+`AF_<SERVICE>_ROLE_AGENT` (saved settings in `db` first), and the model is reached with `OPENAI_BASE_URL` and
+`OPENAI_API_KEY` (`env`). A saved target that names a provider is skipped, so a
+service with saved providers (`@agent-fabric/models`) passes `modelRoles`.
+
+The same call returns the protocol and A2A handlers, answered by the Assistant:
+
+| Handler | Address |
+| --- | --- |
+| `chatCompletions` | `POST /api/v1/chat/completions` |
+| `models` | `GET /api/v1/models` (one model, `<service>-assistant`) |
+| `agui` | `GET`, `POST /api/ag-ui` (no presets) |
+| `a2a` | `POST /api/a2a` (one skill, `assistant`) |
+| `agentCard` | `GET /.well-known/agent-card.json` (public) |
+
+- `authorize` is called with the action `chat` and the caller's rights apply.
+  Without `<service>:data:read` or the right to configure, the answer is `403`.
+  A browser request is checked for CSRF as at the Assistant.
+- A delete or a settings change is not run. The answer names it and the Assistant
+  address that confirms it (`POST /api/assistant/actions/{id}/confirm`, or
+  `/proposals/{id}/apply`), for the same person. AG-UI also sends it as a `CUSTOM`
+  event `pending_action`, A2A as a data part `{ pendingActions }`.
+- Chat completions and AG-UI give the data agent the earlier user and assistant
+  turns; the agent is chosen from the last user message. The settings agent and
+  A2A get only the one message. System messages and client tools are ignored.
+- The agent card names `publicUrl`, else `PUBLIC_URL`, else the origin of the
+  request (then sent with `no-store`).
+- These handlers take no rate limit or audit hook of their own. A service that
+  needs them builds the handlers of `/protocol` and `/a2a` itself.
+
 ### MCP Client
 
 `createMcpClient` negotiates legacy and modern MCP protocols with outbound safeguards; see the [MCP client adoption guide](../../../docs/adoption/mcp.md#2-mcp-client) for setup, defaults, retries, pagination, and errors.
@@ -422,7 +554,7 @@ The template authenticates central keys with `afKeys: getEnvAfKeysClient()` on
 - Infrastructure: `InfrastructurePanel({ api?, className? })` displays database, Redis and object storage health, edits the returned `config.database`, `config.redis` and `config.s3` fields, and tests `postgres`, `redis` and `s3` independently. `infraSettingsApi(basePath = '/api/infra-settings')` supplies `get()`, `update(patch)` and `test(target, config?)` over `GET`, `PATCH` and `POST /test` from `createInfraSettingsRoutes`. Unchanged masked secrets stay `********` in save and test payloads; the server must interpret them as “keep stored secret”. The database card is left out when the server answers `hidden: ['database']`, and is read-only with its test for `readOnly: ['database']`. Saves show the restart notice and are disabled when `locked` or `infra_config_locked` / `INFRA_CONFIG_LOCKED` is reported; connection tests remain available. Enable the admin-only standard section with `standardSettingsSections({ authentication, infrastructure: true })`, or pass `{ infrastructure: { api } }` for a custom client.
 - Local users & UI panels: `LocalUsersPanel` requires `localEnabled`, `isAdmin`, and `canChangeOwnPassword`, and distinguishes `no-access`, `error`, and `empty` states; `AuthenticationSection` wraps authentication settings; `ApiKeysPanel` / `apiKeysApi` provide API key listing (`{ items }`, `prefix`), creation (`{ key, ...item }`, once-shown secret), and revocation; `AuditPanel` / `auditApi` provide tenant-scoped audit log listing with actor/action/time filters and cursor pagination; `ProvidersPanel` manages shared model providers and chat/embedding models using `SettingsSchema` fields with unchanged-secret omission; `McpServersPanel` manages external MCP servers, connection tests, tool selection, and write-only auth headers (`mcpServersApi` over `createMcpServerRoutes`, see `docs/adoption/mcp.md`); `ModelRolesPanel({ api, categoryLabels })` provides category-grouped per-role AI model configuration (`provider::model, model`), enabled/fail-open switches, env provenance badges, and per-role tests (`api.save(roles, { changed })` reports only modified role keys and reloads after save); `<AuthGate sessionUrl="/api/auth/session" capabilitiesUrl="/api/auth/capabilities" loginPath="/login">` gates protected pages (`useSession()` exposes `{ user, loading, error, capabilities, refresh }`) and `LoginScreen` reads `return_to` via `safeReturnPath`.
 - Assistant chat: `AssistantChat` sends the last 20 messages (`historyLimit`, default `20`), aborts active requests on unmount, and appends `text_delta` parts using `readAgentSse`.
-- Schema-driven settings & assistant: `FieldRenderer` renders forms from `defineSettings` (`string`, `number`/`int`, `boolean`, `choice`, `secret`, `json`/`document`, optional `onTest`); clearing a field emits `null` (meaning delete the setting so its default applies). `ConfigManager.setIfUnchanged(key, expectedBefore, nextValue, options?)` uses atomic `ConfigStore.compareAndSet` and throws `ConfigConflictError` (`409`, `'config_conflict'`) when changed (using `updatedAt` marks for secret rows). `AssistantPage` (`/assistant`) shows the settings agent's chat and its proposals as cards over `createAssistantRoutes`; `AgentsPanel` / `agentsApi` are the Agents settings section over `createAgentDefinitionRoutes`.
+- Schema-driven settings & assistant: `FieldRenderer` renders forms from `defineSettings` (`string`, `number`/`int`, `boolean`, `choice`, `secret`, `json`/`document`, optional `onTest`); clearing a field emits `null` (meaning delete the setting so its default applies). `ConfigManager.setIfUnchanged(key, expectedBefore, nextValue, options?)` uses atomic `ConfigStore.compareAndSet` and throws `ConfigConflictError` (`409`, `'config_conflict'`) when changed (using `updatedAt` marks for secret rows). `AssistantPage` (`/assistant`) shows one chat over `createAssistantEntryRoutes`, with settings proposals (Apply/Reject) and pending data actions (Confirm/Reject) as cards; `AgentsPanel` / `agentsApi` are the Agents settings section over `createAgentDefinitionRoutes`.
 - Page frame & labels: `SuiteShell` owns the single Settings entry (shown by default at `/settings`), provides a small-screen account menu (`Settings`, `ThemeToggleButton`, `Sign out`), matches `'/'` only on `'/'` and other paths by longest `href` prefix, loads optional `version`/`build` from `/api/health` (or `health`), and uses `userLabel(session)`. Next.js services should pass `usePathname()` as `currentPath` to avoid SSR/client hydration mismatches; when omitted, `SuiteShell` reads `window.location.pathname` in an effect. `AppShell` no longer accepts the deprecated `header`, `sidebarHeader`, `sidebarFooter`, or `topbar` slots.
 - Generative widgets: `isGenerativeWidget`, `parseGenerativeWidgets`, `GenerativeWidgetRegistry` (`createGenerativeWidgetRegistry`, `getDefaultGenerativeWidgetRegistry`), and `GenerativeWidgetView` validate and render structured `card`, `table`, `chart`, `form`, and `confirm` widgets. `parseGenerativeWidgets` preserves widget order and replaces invalid entries with `{ kind: 'invalid' }` placeholders so `GenerativeWidgetView` renders an `Invalid widget payload.` notice in place alongside valid widgets. Payload limits reject `card` widgets with more than `50` actions, `table` widgets with more than `50` columns or `200` rows, `chart` widgets with more than `200` data points, and `form` widgets with more than `50` fields.
 

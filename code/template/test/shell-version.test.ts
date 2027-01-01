@@ -109,8 +109,8 @@ describe('shell version visibility', () => {
     mockGetCurrentPublicUser.mockResolvedValueOnce({ id: 'user-1', displayName: 'Alice User', role: 'user' });
     const container = mount(await RootLayout({ children: createElement('div', null, 'body') }));
     expect(container.querySelector('a[href="/"] svg[width="18"][height="18"]')).not.toBeNull();
-    // The Assistant entry is for admins only; signed-in user here has role 'user'.
-    expect(container.querySelector('a[href="/assistant"]')).toBeNull();
+    // Every signed-in person reaches the Assistant; the user here has role 'user'.
+    expect(container.querySelector('a[href="/assistant"]')).not.toBeNull();
     expect(container.querySelector('[data-service-frame="true"][data-wide="false"]')).not.toBeNull();
   });
 

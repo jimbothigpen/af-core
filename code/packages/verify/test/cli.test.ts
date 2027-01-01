@@ -194,7 +194,7 @@ describe('af-verify CLI', () => {
     try {
       writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
       const { code, stderr } = await capture(() =>
-        main(['--skip', 'tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,local-state,http,ui,contract,repo', dir]),
+        main(['--skip', 'tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,agent-surfaces,local-state,http,ui,contract,repo', dir]),
       );
       expect(code).toBe(2);
       expect(stderr.length).toBeGreaterThan(0);
