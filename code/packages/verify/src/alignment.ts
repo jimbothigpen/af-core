@@ -3,7 +3,8 @@
  *
  * Each entry gets one state: used (imported), own version (something of its
  * `replaces` is in the service; needs an exception the operator approved), no
- * place (a reason in `af-verify.json`) or, for Go and Python code, same rules.
+ * place (a reason in `af-verify.json`, only for an id on core's reviewed
+ * allow-list and only under that id's condition) or, for Go and Python code, same rules.
  * Anything else is an error, so an entry a newer core adds has to be answered.
  *
  * The catalogue is taken from the `@agent-fabric/core` the service has
@@ -18,6 +19,7 @@ import type * as ts from 'typescript';
 import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
+import { NO_PLACE_ALLOW, NO_PLACE_CONDITIONS, type NoPlaceFacts } from './noPlaceAllow.js';
 import { startArgs } from './walkStart.js';
 
 /** One entry of `catalogue` in `@agent-fabric/core/contract`. */
@@ -47,7 +49,7 @@ export interface AlignmentItem {
   area: string;
   required: boolean;
   state: AlignmentState;
-  /** Where the entry is imported. */
+  /** Where the entry is imported, or configured. */
   used: string[];
   /** Where an own version was found. */
   own: AlignmentFinding[];
@@ -72,6 +74,8 @@ export interface AlignmentReport {
 export interface AlignmentCheckOptions {
   /** Write the report as JSON to this file. */
   reportFile?: string;
+  /** Ids that may be answered with `alignment.noPlace`. Defaults to core's reviewed list. */
+  noPlaceAllow?: readonly string[];
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.venv', 'venv', '__pycache__']);
@@ -177,10 +181,36 @@ function membersOf(binding: ts.BindingName, scope: ts.Node): Array<{ name: strin
   return found;
 }
 
-/** Runtime imports of one file; type-only imports load nothing. */
+/** True when an identifier only names a declaration, a property or a label, so it reads nothing. */
+function onlyNames(node: ts.Identifier): boolean {
+  const t = getTs();
+  const parent = node.parent;
+  if (t.isImportSpecifier(parent) || t.isImportClause(parent) || t.isNamespaceImport(parent) ||
+    t.isImportEqualsDeclaration(parent) || t.isBindingElement(parent)) return true;
+  if (t.isExportSpecifier(parent)) return (parent.propertyName ?? parent.name) !== node;
+  if (t.isQualifiedName(parent)) return parent.right === node;
+  if (t.isBreakStatement(parent) || t.isContinueStatement(parent) || t.isLabeledStatement(parent)) return true;
+  if ('name' in parent && (parent as ts.NamedDeclaration).name === node) {
+    return !t.isShorthandPropertyAssignment(parent);
+  }
+  return false;
+}
+
+/** The local names a file reads; an import of a name it never reads is dead code. */
+function readNames(ast: ts.SourceFile): Set<string> {
+  const t = getTs();
+  const found = new Set<string>();
+  walkNodes(ast, (node) => {
+    if (t.isIdentifier(node) && !onlyNames(node)) found.add(node.text);
+  });
+  return found;
+}
+
+/** Runtime imports of one file; type-only imports load nothing, and neither do imports nothing reads. */
 export function importsOf({ ast }: Source): Imported[] {
   const t = getTs();
   const found: Imported[] = [];
+  const read = readNames(ast);
   walkNodes(ast, (node) => {
     const add = (module: string, name: string | undefined, at: ts.Node = node): void => {
       found.push({ module, ...(name === undefined ? {} : { name }), line: lineOf(at) });
@@ -194,7 +224,9 @@ export function importsOf({ ast }: Source): Imported[] {
         const values = bindings.elements.filter((element) => !element.isTypeOnly);
         if (values.length === 0 && bindings.elements.length > 0 && !clause.name) return;
         add(module, undefined);
-        for (const element of values) add(module, (element.propertyName ?? element.name).text);
+        for (const element of values) {
+          if (read.has(element.name.text)) add(module, (element.propertyName ?? element.name).text);
+        }
       } else {
         add(module, undefined);
         if (bindings) for (const member of membersOf(bindings.name, ast)) add(module, member.name, member.node);
@@ -1124,9 +1156,20 @@ function localFile(from: string, module: string, files: ReadonlySet<string>): st
   return undefined;
 }
 
+/** The file of the service that an import in `from` loads, also through the `@/` of a package inside it. */
+function importedFile(from: string, module: string, known: ReadonlySet<string>, allFiles: ReadonlySet<string>): string | undefined {
+  const root = packageRoot(from, allFiles);
+  if (!root || !module.startsWith('@/')) return localFile(from, module, known);
+  return localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
+    localFile(`${root}package.json`, `./${module.slice(2)}`, known);
+}
+
+/** The packages the catalogue describes. */
+const FABRIC_MODULE_RE = /^@agent-fabric\/(?:core|models)(?:\/|$)/;
+
 const takes = (entry: CatalogueEntry, item: Imported): boolean =>
   item.name !== undefined && ((entry.exports[item.module]?.includes(item.name) ?? false) ||
-    (item.module.startsWith('@agent-fabric/core/') && (entry.includedIn?.includes(item.name) ?? false)));
+    (FABRIC_MODULE_RE.test(item.module) && (entry.includedIn?.includes(item.name) ?? false)));
 
 /** Core's Assistant calls the saved servers with core's MCP client. */
 const ASSISTANT_MOUNTS = new Set([
@@ -1154,18 +1197,177 @@ function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const seen = new Set<Scan>([start]);
   for (const scan of seen) {
     if (scan.imports.some((item) => takes(entry, item))) return true;
-    const root = packageRoot(scan.source.file, allFiles);
     for (const module of loadedModules(scan)) {
-      const target = root && module.startsWith('@/')
-        ? localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
-          localFile(`${root}package.json`, `./${module.slice(2)}`, known)
-        : localFile(scan.source.file, module, known);
+      const target = importedFile(scan.source.file, module, known, allFiles);
       const next = target ? byFile.get(target) : undefined;
       if (next) seen.add(next);
     }
   }
   return false;
 }
+
+// ── use by configuration ───────────────────────────────────────────────────
+
+const MCP_MODULE = '@agent-fabric/core/mcp';
+const MCP_FACTORY = 'createMcpHandler';
+
+/** What the local names of one file are bound to, followed into the service's own files. */
+interface Bindings {
+  byFile: ReadonlyMap<string, Scan>;
+  known: ReadonlySet<string>;
+  allFiles: ReadonlySet<string>;
+}
+
+interface Bound {
+  /** The initializer or the function; `undefined` when the source does not show the value. */
+  value?: ts.Node;
+  scan: Scan;
+}
+
+function declaredIn(statements: ts.NodeArray<ts.Statement>, name: string): { value?: ts.Node } | undefined {
+  const t = getTs();
+  for (const statement of statements) {
+    if (t.isFunctionDeclaration(statement) && statement.name?.text === name) return { value: statement };
+    if (!t.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (t.isIdentifier(declaration.name) && declaration.name.text === name) return { value: declaration.initializer };
+    }
+  }
+  return undefined;
+}
+
+/** The declaration a name refers to: in an enclosing block, or imported from a file of the service. */
+function boundTo(name: ts.Identifier, scan: Scan, bindings: Bindings): Bound | undefined {
+  const t = getTs();
+  for (let current: ts.Node = name.parent; current; current = current.parent) {
+    if (t.isFunctionLike(current) && current.parameters.some((parameter) => parameter.name.getText() === name.text)) {
+      return { scan };
+    }
+    if (t.isBlock(current) || t.isSourceFile(current) || t.isModuleBlock(current)) {
+      const found = declaredIn(current.statements, name.text);
+      if (found) return { ...found, scan };
+    }
+  }
+  for (const statement of scan.source.ast.statements) {
+    if (!t.isImportDeclaration(statement)) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || !t.isNamedImports(named)) continue;
+    const element = named.elements.find((candidate) => candidate.name.text === name.text);
+    const module = literalText(statement.moduleSpecifier);
+    if (!element || !module) continue;
+    const file = importedFile(scan.source.file, module, bindings.known, bindings.allFiles);
+    const target = file ? bindings.byFile.get(file) : undefined;
+    const found = target && declaredIn(target.source.ast.statements, (element.propertyName ?? element.name).text);
+    return found ? { ...found, scan: target } : { scan };
+  }
+  return undefined;
+}
+
+function returnedBy(fn: ts.Node): ts.Expression[] {
+  const t = getTs();
+  if (t.isArrowFunction(fn) && !t.isBlock(fn.body)) return [fn.body];
+  const found: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (t.isFunctionLike(node)) return;
+    if (t.isReturnStatement(node) && node.expression) found.push(node.expression);
+    node.forEachChild(visit);
+  };
+  if (t.isFunctionLike(fn)) (fn as ts.FunctionLikeDeclaration).body?.forEachChild(visit);
+  return found;
+}
+
+/**
+ * True when `node` can hold a value under the property `path`. With an empty
+ * path, a value the source does not show counts: the property is set.
+ */
+function holds(node: ts.Node, path: readonly string[], scan: Scan, bindings: Bindings, seen = new Set<ts.Node>()): boolean {
+  const t = getTs();
+  if (seen.has(node)) return false;
+  const inside = new Set(seen).add(node);
+  const into = (next: ts.Node, rest = path, from = scan): boolean => holds(next, rest, from, bindings, inside);
+
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) return into(node.expression);
+  if (t.isConditionalExpression(node)) return into(node.whenTrue) || into(node.whenFalse);
+  if (t.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === t.SyntaxKind.AmpersandAmpersandToken) return into(node.right);
+    if (operator === t.SyntaxKind.BarBarToken || operator === t.SyntaxKind.QuestionQuestionToken) {
+      return into(node.left) || into(node.right);
+    }
+  }
+  if (t.isObjectLiteralExpression(node)) {
+    if (path.length === 0) return true;
+    // The last property of a name wins, so read from the end.
+    for (const property of [...node.properties].reverse()) {
+      if (t.isSpreadAssignment(property)) {
+        if (into(property.expression)) return true;
+      } else if (property.name && (t.isIdentifier(property.name) || t.isStringLiteral(property.name)) &&
+        property.name.text === path[0]) {
+        if (t.isPropertyAssignment(property)) return into(property.initializer, path.slice(1));
+        return t.isShorthandPropertyAssignment(property) && into(property.name, path.slice(1));
+      }
+    }
+    return false;
+  }
+  if (t.isIdentifier(node)) {
+    if (node.text === 'undefined') return false;
+    const bound = boundTo(node, scan, bindings);
+    return bound?.value ? into(bound.value, path, bound.scan) : path.length === 0;
+  }
+  if (t.isCallExpression(node) && t.isIdentifier(node.expression)) {
+    const bound = boundTo(node.expression, scan, bindings);
+    const returned = bound?.value ? returnedBy(bound.value) : [];
+    return returned.length > 0 ? returned.some((value) => into(value, path, bound!.scan)) : path.length === 0;
+  }
+  if (path.length === 0) {
+    return node.kind !== t.SyntaxKind.NullKeyword && node.kind !== t.SyntaxKind.FalseKeyword && !t.isVoidExpression(node);
+  }
+  return t.isPropertyAccessExpression(node) && into(node.expression, [node.name.text, ...path]);
+}
+
+/** The names under which a file can call core's `createMcpHandler`. */
+function mcpFactoryNames({ source }: Scan): Set<string> {
+  const t = getTs();
+  const found = new Set<string>();
+  walkNodes(source.ast, (node) => {
+    if (t.isImportDeclaration(node) && literalText(node.moduleSpecifier) === MCP_MODULE) {
+      const named = node.importClause?.namedBindings;
+      if (named && t.isNamespaceImport(named)) found.add(`${named.name.text}.${MCP_FACTORY}`);
+      else if (named) {
+        for (const element of named.elements) {
+          if ((element.propertyName ?? element.name).text === MCP_FACTORY) found.add(element.name.text);
+        }
+      }
+    } else if (t.isVariableDeclaration(node) && t.isObjectBindingPattern(node.name) && node.initializer) {
+      const loaded = t.isAwaitExpression(node.initializer) ? node.initializer.expression : node.initializer;
+      if (loadedModule(loaded) !== MCP_MODULE) return;
+      for (const element of node.name.elements) {
+        if ((element.propertyName ?? element.name).getText() === MCP_FACTORY) found.add(element.name.getText());
+      }
+    }
+  });
+  return found;
+}
+
+/** Lines where core's MCP handler is made with event webhooks, which core then delivers. */
+function mcpWebhookLines(scan: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const names = mcpFactoryNames(scan);
+  const lines: number[] = [];
+  if (names.size === 0) return lines;
+  walkNodes(scan.source.ast, (node) => {
+    if (!t.isCallExpression(node) || !names.has(callee(node) ?? '')) return;
+    const options = node.arguments[0];
+    if (options && holds(options, ['eventOptions', 'webhooks'], scan, bindings)) lines.push(lineOf(node));
+  });
+  return lines;
+}
+
+/** Entries that a configuration of core also uses, beside an import of one of their names. */
+const CONFIGURED_USE: Readonly<Record<string, (scan: Scan, bindings: Bindings) => number[]>> = {
+  'webhook-delivery': mcpWebhookLines,
+};
 
 // ── browser code ───────────────────────────────────────────────────────────
 
@@ -1517,7 +1719,7 @@ function sameRulesProblem(dir: string, file: string): string | undefined {
 
 // ── judging ────────────────────────────────────────────────────────────────
 
-function serviceName(dir: string): string {
+function declaredName(dir: string): string | undefined {
   const read = (file: string): string => {
     try {
       return readFileSync(join(dir, file), 'utf8');
@@ -1533,12 +1735,56 @@ function serviceName(dir: string): string {
   }
   return name ??
     /^module\s+(?:\S*\/)?(\S+)/m.exec(read('go.mod'))?.[1] ??
-    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1] ??
-    basename(resolve(dir));
+    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1];
+}
+
+const serviceName = (dir: string): string => declaredName(dir) ?? basename(resolve(dir));
+
+// ── OAuth authorization server ─────────────────────────────────────────────
+
+/** Metadata (RFC 8414, OpenID Connect discovery) and the authorize and token endpoints. */
+const AUTHORIZATION_SERVER_PATH =
+  '\\/(?:\\.well-known\\/(?:oauth-authorization-server|openid-configuration)|(?:api\\/(?:v\\d+\\/)?)?oauth2?\\/(?:authorize|token))(?![\\w-])';
+const AUTHORIZATION_SERVER_PATH_RE = new RegExp(`^${AUTHORIZATION_SERVER_PATH}`);
+/** Go and Python are not parsed: a quoted path, with or without its method. Not a whole URL or a path joined onto one. */
+const AUTHORIZATION_SERVER_TEXT_RE = new RegExp(`(?<!\\+\\s*)["'\`](?:[A-Z]+ )?${AUTHORIZATION_SERVER_PATH}`);
+const OTHER_TEST_FILE_RE = /(?:_test\.(?:go|py)|(?:^|\/)test_[^/]*\.py)$/;
+
+/** The path is served here: declared, compared with a request path, or rewritten from. */
+function servesPath(node: ts.Node): boolean {
+  const t = getTs();
+  if (!AUTHORIZATION_SERVER_PATH_RE.test(literalText(node) ?? '')) return false;
+  const parent = node.parent;
+  return declaresRoute(node) || comparedWith(parent).includes(node as ts.Expression) ||
+    (t.isPropertyAssignment(parent) && parent.initializer === node && parent.name.getText() === 'source');
+}
+
+/** The first place where the service serves an authorization server endpoint. */
+function authorizationServer(dir: string, scans: readonly Scan[], files: readonly string[]): NoPlaceFacts['authorizationServer'] {
+  const running = (file: string): boolean => !TEST_PATH_RE.test(file) && !SCRIPT_PATH_RE.test(file);
+  const route: RouteSpec = { kind: 'api', pattern: AUTHORIZATION_SERVER_PATH_RE };
+  for (const scan of scans.filter(({ source }) => running(source.file))) {
+    const lines = matchingRouteLines(scan, route);
+    walkNodes(scan.source.ast, (node) => {
+      if (servesPath(node)) lines.push(scan.source.ast.getLineAndCharacterOfPosition(node.getStart()).line + 1);
+    });
+    if (lines.length > 0) return { file: scan.source.file, line: lines[0]! };
+  }
+  for (const file of files.filter((path) => SAME_RULES_EXTENSIONS.has(extname(path)) && running(path) && !OTHER_TEST_FILE_RE.test(path))) {
+    const index = readFileSync(join(dir, file), 'utf8').split('\n').findIndex((line) => AUTHORIZATION_SERVER_TEXT_RE.test(line));
+    if (index >= 0) return { file, line: index + 1 };
+  }
+  return undefined;
 }
 
 /** One state per catalogue entry, and what is wrong. */
-export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[], coreVersion?: string): AlignmentReport {
+export function checkAlignment(
+  dir: string,
+  catalogue: readonly CatalogueEntry[],
+  coreVersion?: string,
+  noPlaceAllow: readonly string[] = NO_PLACE_ALLOW,
+): AlignmentReport {
+  const allowNoPlace = new Set(noPlaceAllow);
   const files = collectFiles(dir);
   const hasPackageJson = files.includes('package.json');
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
@@ -1556,16 +1802,24 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
   }
 
   const signOn = signOnRoutes(dir, scans, files, errors);
+  const facts: NoPlaceFacts = { declaredName: declaredName(dir), authorizationServer: authorizationServer(dir, scans, files) };
+
+  const bindings: Bindings = {
+    byFile: new Map(scans.map((scan) => [scan.source.file, scan])),
+    known: new Set(scans.map((scan) => scan.source.file)),
+    allFiles: new Set(files),
+  };
 
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
       .filter(({ source }) =>
         (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
         (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
-      .flatMap(({ source, imports }) => {
-        const line = imports.find((item) => takes(entry, item))?.line ??
-          (entry.id === 'mcp-client' ? assistantWithServers(source, imports) : undefined);
-        return line === undefined ? [] : [`${source.file}:${line}`];
+      .flatMap((scan) => {
+        const line = scan.imports.find((item) => takes(entry, item))?.line ??
+          (entry.id === 'mcp-client' ? assistantWithServers(scan.source, scan.imports) : undefined) ??
+          CONFIGURED_USE[entry.id]?.(scan, bindings)[0];
+        return line === undefined ? [] : [`${scan.source.file}:${line}`];
       });
 
     const own: AlignmentFinding[] = [];
@@ -1577,6 +1831,8 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
 
     const noPlace = answers.noPlace.get(entry.id);
+    const refusal = NO_PLACE_CONDITIONS[entry.id]?.(facts);
+    const noPlaceAllowed = noPlace !== undefined && allowNoPlace.has(entry.id) && refusal === undefined;
     const exception = answers.exceptions.get(entry.id);
     let sameRules = answers.sameRules.get(entry.id);
     if (sameRules) {
@@ -1598,6 +1854,10 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       if (mustHave) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
       else if (used.length > 0) errors.push(`noPlace "${entry.id}" is in use (${used[0]}); remove it`);
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
+      else if (!noPlaceAllowed) {
+        const why = allowNoPlace.has(entry.id) ? refusal : 'is not on the reviewed allow-list';
+        errors.push(`noPlace "${entry.id}" ${why}; use the core part, or add an approved exception`);
+      }
     }
 
     // Missing sign-on routes are answered under the entry that brings the handlers.
@@ -1632,7 +1892,10 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
     if (used.length > 0) return item('used');
     if (sameRules) return item('same-rules');
-    if (noPlace && !mustHave && !exception) return item('no-place', { reason: noPlace });
+    if (noPlace !== undefined && !mustHave && !exception) {
+      if (noPlaceAllowed) return item('no-place', { reason: noPlace });
+      return item('unanswered');
+    }
     const how = mustHave ? 'required: use it, or add an approved exception' : 'use it, or give alignment.noPlace a reason';
     errors.push(`unanswered "${entry.id}": ${how}. Applies when: ${entry.appliesWhen}`);
     return item('unanswered');
@@ -1740,7 +2003,7 @@ export function alignmentCheck(dir: string, options: AlignmentCheckOptions = {})
     });
     try {
       const { catalogue, version } = await loadCatalogue(dir);
-      const report = checkAlignment(dir, catalogue, version);
+      const report = checkAlignment(dir, catalogue, version, options.noPlaceAllow);
       if (options.reportFile) {
         mkdirSync(dirname(resolve(options.reportFile)), { recursive: true });
         writeFileSync(options.reportFile, `${JSON.stringify(report, null, 2)}\n`);
