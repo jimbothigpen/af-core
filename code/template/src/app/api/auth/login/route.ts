@@ -1,5 +1,13 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createLocalLoginHandler, throttleLocalLoginAsync } from '@agent-fabric/core/auth';
-import { createRateLimiter, createRedisClient, resolveRedisConfig, type AsyncRateLimiter } from '@agent-fabric/core/cache';
+import {
+  createRateLimiter,
+  createRedisClient,
+  resolveRedisConfig,
+  type AsyncRateLimiter,
+  type OnStoreError,
+  type RedisConnectionConfig,
+} from '@agent-fabric/core/cache';
 import { errorCodes, readCoreEnv } from '@agent-fabric/core/contract';
 import { apiError } from '@agent-fabric/core/ops';
 import {
@@ -14,23 +22,56 @@ import { config, log } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 
-let loginLimiter: Promise<AsyncRateLimiter> | undefined;
+interface LoginLimiter {
+  limiter?: AsyncRateLimiter;
+  onStoreError: OnStoreError;
+  /** Closes what was opened for one request only. */
+  close?: () => void;
+}
 
-async function createLoginLimiter(): Promise<AsyncRateLimiter> {
-  // Unreadable saved settings must not lock the admin out of correcting them.
-  const redis = await savedRedisConfig().catch(() => {
-    log.warn('saved Redis settings cannot be read; using the environment');
-    return resolveRedisConfig(process.env);
-  });
-  return createRateLimiter({
-    client: createRedisClient(redis, { log: (message) => log.warn(message) }),
+let loginLimiter: Promise<LoginLimiter> | undefined;
+
+function buildLimiter(redis: RedisConnectionConfig) {
+  const client = createRedisClient(redis, { log: (message) => log.warn(message) });
+  const limiter = createRateLimiter({
+    client,
     keyPrefix: 'af:template:login:rl:',
     log: (message) => log.warn(message),
   });
+  return { client, limiter };
 }
 
-function getLoginLimiter(): Promise<AsyncRateLimiter> {
-  return (loginLimiter ??= createLoginLimiter());
+async function createSavedLimiter(): Promise<LoginLimiter> {
+  const redis = await savedRedisConfig();
+  // Without an address the client would connect to localhost.
+  if (redis.backend === 'standalone' && !redis.url && !redis.host) throw new Error('Redis URL is missing');
+  const { limiter } = buildLimiter(redis);
+  // A saved address nobody answers must not deny every login: count in this process instead.
+  const fromEnvironment = isDeepStrictEqual(redis, resolveRedisConfig(process.env));
+  return { limiter, onStoreError: fromEnvironment ? 'closed' : 'local' };
+}
+
+/** For one request. No limiter means the process-wide memory limiter of core, which keeps its counts. */
+function environmentLimiter(): LoginLimiter {
+  const redis = resolveRedisConfig(process.env);
+  if (redis.backend === 'memory') return { onStoreError: 'closed' };
+  const { client, limiter } = buildLimiter(redis);
+  return { limiter, onStoreError: 'closed', close: () => client?.disconnect() };
+}
+
+/** Only a limiter built from the saved settings is kept; after a failure the next request reads them again. */
+async function getLoginLimiter(): Promise<LoginLimiter> {
+  const pending = (loginLimiter ??= createSavedLimiter());
+  try {
+    return await pending;
+  } catch (error) {
+    if (loginLimiter === pending) loginLimiter = undefined;
+    // Unusable saved settings must not lock the admin out of correcting them.
+    log.warn('saved Redis settings cannot be used; using the environment', {
+      errorClass: error instanceof Error ? error.name : typeof error,
+    });
+    return environmentLimiter();
+  }
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -42,11 +83,14 @@ export async function POST(request: Request): Promise<Response> {
   const handler = createLocalLoginHandler({
     sessions: await getStoredSessionManager(),
     publicUrl: readCoreEnv('PUBLIC_URL') ?? config.publicUrl,
-    throttle: async (req, username) =>
-      throttleLocalLoginAsync(req, {
-        username,
-        limiter: await getLoginLimiter(),
-      }),
+    throttle: async (req, username) => {
+      const { limiter, onStoreError, close } = await getLoginLimiter();
+      try {
+        return await throttleLocalLoginAsync(req, { username, limiter, onStoreError });
+      } finally {
+        close?.();
+      }
+    },
     verify: async ({ username, password, tenantId }) => {
       const store = await getLocalUserStore();
       const user = store ? await authenticateLocalUser(store, { username, password, tenantId }, { tenantId }) : null;

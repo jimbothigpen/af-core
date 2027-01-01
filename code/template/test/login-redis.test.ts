@@ -84,4 +84,12 @@ describe('local login with saved Redis settings', () => {
     expect(await login('nobody-unreachable', 'wrong')).toBe(401);
     expect(await login('nobody-unreachable', 'wrong')).toBe(429);
   });
+
+  it('keeps denying when the Redis of the environment does not answer', async () => {
+    vi.stubEnv('REDIS_URL', 'redis://127.0.0.1:1');
+    const { resolveRedisConfig } = await import('@agent-fabric/core/cache');
+    savedRedisConfig.mockResolvedValue(resolveRedisConfig(process.env));
+    const login = await loginRoute();
+    expect(await login()).toBe(429);
+  });
 });

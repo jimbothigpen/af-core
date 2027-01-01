@@ -10,7 +10,7 @@
  */
 
 import { createRedisClient, probeRedis } from '../cache/client.js';
-import type { RedisConnectionConfig } from '../cache/config.js';
+import { parseSentinelHosts, type RedisConnectionConfig } from '../cache/config.js';
 import { createDbClient, findSslAddressParams, type DbClient } from '../db/client.js';
 import { isPlainObject } from '../auth/util.js';
 import { PublicError } from '../ops/errors.js';
@@ -77,6 +77,25 @@ function assertValue(name: string, value: unknown, current: unknown): void {
   }
 }
 
+/** Refuses the field combinations no Redis client can be built from, or that would connect to localhost unasked. */
+function assertUsableRedis(section: InfraSection): void {
+  const { backend, sentinelHosts } = section;
+  const url = String(section.url ?? '').trim();
+  const host = String(section.host ?? '').trim();
+  if (backend === 'memory') return;
+  if (url && host) throw invalid('Set redis.url or redis.host, not both');
+  if (backend === 'standalone' && !url && !host) {
+    throw invalid('Enter redis.url: the standalone backend needs a server address');
+  }
+  if (backend === 'sentinel' || (!backend && sentinelHosts)) {
+    try {
+      parseSentinelHosts(String(sentinelHosts ?? ''));
+    } catch {
+      throw invalid('Enter redis.sentinelHosts as host:port entries separated by commas for the sentinel backend');
+    }
+  }
+}
+
 /** The saved section with `incoming` applied, or an error naming the secret rule it breaks. */
 function resolveSection(name: Section, incoming: unknown, saved: InfraConfig, env: InfraConfig): InfraSection {
   if (!isPlainObject(incoming)) throw invalid(`${name} must be a JSON object`);
@@ -95,6 +114,7 @@ function resolveSection(name: Section, incoming: unknown, saved: InfraConfig, en
     (key) => current[key] && (incoming[key] === undefined || incoming[key] === REDACTED),
   );
   if (moved && reused) throw invalid(`Enter the ${name} secrets again when you change the server address`);
+  if (name === 'redis') assertUsableRedis(next);
   // Without both keys the S3 client signs with the AWS credentials of this host.
   if (name === 's3' && next.enabled && next.endpoint && (moved || !current.enabled) && !(next.accessKey && next.secretKey)) {
     throw invalid('Enter both s3 keys for a new S3 endpoint');
