@@ -1433,6 +1433,8 @@ describe('the Assistant with saved MCP servers', () => {
        const mcpServers = servers; handlers({ db, mcpServers });`,
       `import { createAssistantEntryRoutes } from '@agent-fabric/core/agent';
        const settings = { db, mcpServers: servers }; createAssistantEntryRoutes({ settings, data });`,
+      `import { createServiceAgents } from '@agent-fabric/core/agent';
+       createServiceAgents({ db, mcpServers: servers });`,
     ]) {
       expect(state(mcpClient(`${registry}\n${mount}`), 'mcp-client')).toBe('used');
     }

@@ -18,6 +18,7 @@ import { ConfigManager } from '../config/manager.js';
 import { createDbConfigStore } from '../config/dbStore.js';
 import type { SettingsSchema } from '../config/schema.js';
 import type { DbClient } from '../db/client.js';
+import type { McpServerRegistry } from '../mcp/serverRegistry.js';
 import type { ProtocolHandler } from '../protocol/shared.js';
 import { createAssistantEntryChat, createAssistantEntryRoutes } from './assistantEntryRoutes.js';
 import type { AssistantRouteAction } from './assistantRoutes.js';
@@ -50,6 +51,12 @@ export interface ServiceAgentsOptions {
   /** SEP-2640 skills of the data agent. */
   knowledge?: readonly AgentSkill[];
   db: DbClient;
+  /**
+   * As for `createAssistantRoutes`: the Assistant offers the read tools of the
+   * person's saved MCP servers, on every address it answers. The data agent
+   * needs `<service>:data:read` for them.
+   */
+  mcpServers?: McpServerRegistry;
   settings: { schema: SettingsSchema; manager: ConfigManager };
   auth: {
     /** Returns the current actor of the request, for every address of both agents. */
@@ -144,7 +151,7 @@ function modelCallLimit(service: string, options: ServiceAgentsRateLimit) {
  * (`DataAgentToolError`) for a tool the data agent may not have.
  */
 export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgents {
-  const { tools, knowledge, db, audit, onError } = options;
+  const { tools, knowledge, db, audit, onError, mcpServers } = options;
   const service = options.service.trim().replace(/^af-/, '');
   const { schema, manager } = options.settings;
   const { authorize, csrf } = options.auth;
@@ -160,7 +167,7 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
 
   const shared = { db, modelRoles, authorize, audit, csrf, service, onError };
   const entryOptions = {
-    settings: { ...shared, schema, manager, env },
+    settings: { ...shared, schema, manager, env, mcpServers },
     data: { ...shared, tools, knowledge, agentSettings: manager },
   };
   const entry = createAssistantEntryRoutes({
