@@ -535,6 +535,54 @@ const sendsMcpRequest = nodes((node) => {
     node.arguments.some(isMcpMethod);
 });
 
+// ── activity feeds ─────────────────────────────────────────────────────────
+
+/** True when a parameter or a declaration inside a function or block hides the file's import of `name`. */
+function hidesImport(name: string, at: ts.Node): boolean {
+  const t = getTs();
+  const binds = (binding: ts.BindingName): boolean => t.isIdentifier(binding)
+    ? binding.text === name
+    : binding.elements.some((element) => t.isBindingElement(element) && binds(element.name));
+  for (let scope: ts.Node = at.parent; !t.isSourceFile(scope); scope = scope.parent) {
+    if (t.isFunctionLike(scope) && scope.parameters.some((parameter) => binds(parameter.name))) return true;
+    if (t.isBlock(scope) && scope.statements.some((statement) => t.isVariableStatement(statement)
+      ? statement.declarationList.declarations.some((item) => binds(item.name))
+      : t.isFunctionDeclaration(statement) && statement.name?.text === name)) return true;
+  }
+  return false;
+}
+
+/**
+ * The component's own JSX renders `ActivityList` imported from `@agent-fabric/core/ui`.
+ * JSX of another component declared inside it does not count.
+ */
+function rendersCoreActivityList(component: ts.Node): boolean {
+  const t = getTs();
+  // JSX tag names that mean core's ActivityList in this file.
+  const tags = new Set<string>();
+  for (const statement of component.getSourceFile().statements) {
+    if (!t.isImportDeclaration(statement) || literalText(statement.moduleSpecifier) !== '@agent-fabric/core/ui') continue;
+    const clause = statement.importClause;
+    const bindings = clause?.namedBindings;
+    if (!bindings || clause.isTypeOnly) continue;
+    if (t.isNamespaceImport(bindings)) tags.add(`${bindings.name.text}.ActivityList`);
+    else for (const item of bindings.elements) {
+      if (!item.isTypeOnly && (item.propertyName ?? item.name).text === 'ActivityList') tags.add(item.name.text);
+    }
+  }
+  const isOtherComponent = (node: ts.Node): boolean =>
+    (t.isFunctionDeclaration(node) ||
+      (t.isVariableDeclaration(node) && node.initializer !== undefined && t.isFunctionLike(node.initializer))) &&
+    /^[A-Z]/.test(node.name?.getText() ?? '');
+  const renders = (node: ts.Node): boolean => {
+    if (node !== component && isOtherComponent(node)) return false;
+    if ((t.isJsxOpeningElement(node) || t.isJsxSelfClosingElement(node)) && tags.has(node.tagName.getText()) &&
+      !hidesImport(node.tagName.getText().split('.')[0]!, node)) return true;
+    return node.forEachChild((child) => renders(child) || undefined) ?? false;
+  };
+  return renders(component);
+}
+
 // ── WWW-Authenticate ───────────────────────────────────────────────────────
 
 const CHALLENGE_HEADER_RE = /^www-authenticate$/i;
@@ -1914,7 +1962,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom activity feeds': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
     (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
-    /^(?:ActivityFeed|ActivityList)$/i.test(node.name?.getText() ?? '')),
+    /^(?:ActivityFeed|ActivityList)$/i.test(node.name?.getText() ?? '') &&
+    !rendersCoreActivityList(node)),
   'custom event timeline components': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
     (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&

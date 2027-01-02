@@ -742,3 +742,39 @@ describe('file upload stores', () => {
     })).toEqual(['src/comment.ts', 'src/name.ts', 'src/other-command.ts', 'src/sibling.ts', 'src/upload.ts']);
   });
 });
+
+describe('custom activity feeds', () => {
+  const rule = 'custom activity feeds';
+  const load = 'const load = useCallback(async () => page, []);';
+  const feed = (tag: string) => `const ActivityFeed = () => { ${load} return <div><${tag} load={load} /></div>; };`;
+  const core = "import { ActivityList } from '@agent-fabric/core/ui';";
+
+  it("is not a component that renders core's ActivityList", () => {
+    expect(found(rule, {
+      'src/named.tsx': `${core} ${feed('ActivityList')}`,
+      'src/aliased.tsx': `import { ActivityList as CoreList } from '@agent-fabric/core/ui'; ${feed('CoreList')}`,
+      'src/namespace.tsx': `import * as UI from '@agent-fabric/core/ui'; ${feed('UI.ActivityList')}`,
+      'src/declaration.jsx': "import { ActivityList as List } from '@agent-fabric/core/ui'; export function ActivityList() { return <List load={load}></List>; }",
+      'src/wrapped.tsx': `${core} const ActivityFeed = memo(() => { return open ? <ActivityList /> : null; });`,
+      'src/callback.tsx': `${core} function ActivityFeed() { return <>{tabs.map((tab) => <ActivityList key={tab} />)}</>; }`,
+    })).toEqual([]);
+  });
+
+  it("is a component that does not itself render core's ActivityList", () => {
+    const files = {
+      'src/own.tsx': 'export function ActivityFeed() { return <ul>{items.map((item) => <li key={item.id} />)}</ul>; }',
+      'src/local.tsx': `function ActivityList() { return <ul />; } ${feed('ActivityList')}`,
+      'src/relative.tsx': `import { ActivityList } from './ActivityList'; ${feed('ActivityList')}`,
+      'src/other-package.tsx': `import { ActivityList } from 'example-ui'; ${feed('ActivityList')}`,
+      'src/unused.tsx': `${core} ${feed('ul')}`,
+      'src/mention.tsx': `${core} const ActivityFeed = () => { const List = ActivityList; return <ul title="<ActivityList />" />; };`,
+      'src/elsewhere.tsx': `${core} export const Page = () => <ActivityList />; ${feed('ul')}`,
+      'src/type-only.tsx': `import type { ActivityList } from '@agent-fabric/core/ui'; ${feed('ActivityList')}`,
+      'src/parameter.tsx': `${core} function ActivityFeed({ ActivityList }: any) { return <ActivityList />; }`,
+      'src/shadowed.tsx': `${core} function ActivityFeed() { const { ActivityList } = own; return <ActivityList />; }`,
+      'src/nested-component.tsx': `${core} function ActivityFeed() { const Unused = () => <ActivityList />; return <ul />; }`,
+      'src/other-member.tsx': `import * as UI from '@agent-fabric/core/ui'; ${feed('UI.Table')}`,
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+});
