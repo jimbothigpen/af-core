@@ -126,9 +126,10 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     child.stderr!.on('data', (chunk: Buffer) => { output += String(chunk); });
     child.stdout!.on('data', (chunk: Buffer) => { output += String(chunk); });
     try {
-      await vi.waitFor(() => expect(output).toContain('DATABASE_URL'), { timeout: 20_000, interval: 100 });
-      const status = await fetch(`http://127.0.0.1:${port}/api/ready`).then((res) => res.status, () => 0);
-      expect(status).not.toBe(200);
+      const response = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (res) => res.status === 200);
+      expect(await response.json()).toMatchObject({ status: 'ready' });
+      expect(output).toContain('SQLite');
+      expect(output).toContain('volume');
     } finally {
       await stopChild(child);
       rmSync(tempDir, { recursive: true, force: true });

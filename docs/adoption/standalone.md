@@ -32,5 +32,10 @@ The result shows the last answer of `/api/ready`, or the last lines the service 
 For HA, pass both backends to the topology check of `@agent-fabric/core/db`; `createDbClient` checks the database only:
 
 ```ts
+import { assertHaTopology, createDbClient } from '@agent-fabric/core/db';
+import { resolveRedisConfig } from '@agent-fabric/core/cache';
+
+const client = await createDbClient();
 assertHaTopology({ backend: client.backend, cache: resolveRedisConfig().backend });
+await client.close();
 ```

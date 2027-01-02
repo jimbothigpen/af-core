@@ -10,6 +10,8 @@ Follow the [service standard](./adoption/service-standard.md) for the thirteen n
 
 ## Order of work
 
+- [Run a service alone](./adoption/standalone.md).
+
 Adopt the shared modules in this order so each layer builds on the previous one:
 
 - **Production local storage (0.4.28)**: SQLite and local blobs, no required volume, optional persistence and external backends — [docs/adoption/upgrade-no-persistent-disk.md](./adoption/upgrade-no-persistent-disk.md)
