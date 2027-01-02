@@ -1,12 +1,14 @@
 # Upgrading from 0.4.27 to the next release
 
-The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role and is Breaking (see step 11). `local-state` now rejects only Dockerfile `VOLUME` declarations; production supports local storage (see step 1). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9).
+The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role and is Breaking (see step 11). `local-state` now rejects only Dockerfile `VOLUME` declarations; production supports local storage (see step 1). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9). An HA deployment on PostgreSQL without a shared Redis is also Breaking: `createDbClient` refuses it (see step 1).
 
 The example is `code/template`: `src/lib/assistant.ts`, `src/lib/examples.ts`, `src/lib/models.ts` and the routes under `src/app`.
 
 Follow the steps in order.
 
 ## 1. Update the packages
+
+**Breaking for an HA deployment (`HA_MODE`, or `REPLICAS` above 1) on PostgreSQL without Redis: configure a shared Redis before you upgrade.** `createDbClient` now refuses such a deployment with `HaTopologyError`. Set `REDIS_URL`, or `REDIS_SENTINELS` for Sentinel (each also as `_FILE`), and do not set `REDIS_BACKEND=memory`. `createDbClient` reads these from its environment (the `env` option, else `process.env`); a Redis address held only in saved settings does not count.
 
 Install `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` at the same version, 0.4.28. The `supplied` check fails on different versions.
 
@@ -24,13 +26,15 @@ The data agent works only as far as the caller may. Rights are `<service>:<area>
 
 | Caller | Needs |
 | --- | --- |
-| Any use of the data agent | `<service>:data:read` |
+| Any use of the data agent (AG-UI discovery is not one, see below) | `<service>:data:read` |
 | A tool | the right the tool declares |
 | Settings messages | the right to configure (`<service>:config:write` or the role `admin`) |
 
 The role `admin` covers every right. Core does not give signed-in people data rights: the function passed as `auth.authorize` returns them. The template adds `template:data:read`, `write` and `delete` to a session actor and leaves an API key with its own scopes.
 
-If your service already has its own rights (for example `<service>:tasks:read`), every caller of the data agent, Assistant and protocol addresses (`/api/assistant/chat`, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` Assistant skill) still needs `<service>:data:read` (or `<service>:config:write` / `admin`; custom A2A skills and methods need only their own `right`). Existing API keys get `403` until granted `<service>:data:read`.
+If your service already has its own rights (for example `<service>:tasks:read`), every caller of the data agent, Assistant and protocol addresses (`/api/assistant/chat`, `/api/v1/chat/completions`, `/api/v1/models`, `POST /api/ag-ui`, `/api/a2a` Assistant skill) still needs `<service>:data:read` (or `<service>:config:write` / `admin`; custom A2A skills and methods need only their own `right`). Existing API keys get `403` until granted `<service>:data:read`.
+
+`GET /api/ag-ui` (discovery: the Assistant's name and description, and that it streams) is answered to anonymous callers and needs no right. A request with an `Authorization` or `x-api-key` header is authenticated, and refused when `auth.authorize` refuses it; core checks no right on it. A session cookie alone is not checked. If your service protected this `GET` before and still wants that, it must keep its own check in front of core's handler.
 
 List the new `<service>:data:*` scopes where the service publishes them (`TEMPLATE_SCOPES` in `src/lib/capabilities.ts`), and update tests that assert the capability scope list. In OpenAPI, move any existing `/api/assistant/chat` entry from the config right to `<service>:data:read` (see step 7).
 
@@ -248,9 +252,9 @@ Each property of the result is a handler taking a `Request`. In Next.js, each ro
 | `api/a2a/route.ts` | `POST` | `a2a` |
 | `.well-known/agent-card.json/route.ts` | `GET` | `agentCard` |
 
-Every exported request method of a protocol route has to use the handler. Remove the service's own code at these addresses. `createServiceAgents` does not serve `/api/ag-ui/{mode}`; keep `createAgUiHandler` for it.
+Every exported request method of a protocol route has to use the handler. Remove the service's own code at these addresses, except a check on `GET /api/ag-ui` that you want to keep: core's handler answers that `GET` to anonymous callers (step 2). `createServiceAgents` does not serve `/api/ag-ui/{mode}`; keep `createAgUiHandler` for it.
 
-The protocol and A2A addresses answer with the caller's rights. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They share the rate limit above. They have no audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](https://github.com/jimbothigpen/af-core/blob/main/code/packages/core/README.md#both-agents-in-one-call).
+The protocol and A2A addresses answer with the caller's rights; `GET /api/ag-ui` (discovery) and the agent card need none. None of them runs a delete or a settings change: the answer names the pending action and the Assistant address that confirms it. They share the rate limit above. They have no audit hook of their own; a service that needs one builds them from `@agent-fabric/core/protocol` and `@agent-fabric/core/a2a`. Details are in the [core README](https://github.com/jimbothigpen/af-core/blob/main/code/packages/core/README.md#both-agents-in-one-call).
 
 ### A service with its own A2A API
 
@@ -309,7 +313,7 @@ export const agents = createServiceAgents({
 - **Consumers of old `/api/assistant/...` routes (such as `/api/assistant/fleet`):** `createServiceAgents` owns `/api/assistant/*` (`chat`, `proposals/{id}/*`, `actions/{id}/*`). Update internal UI and external callers from old custom assistant paths to `/api/assistant/chat` (or `AssistantPage`), or keep explicit compatibility routes outside core's `/api/assistant/*` handler if external clients still call them.
 - **Existing PII scrubbing and history:** Remove manual `scrubPii` calls from your assistant route or `ChatModel`; `createServiceAgents` runs `pii_guard` per request when configured and restores values before tools execute and before streaming. Note that `POST /api/assistant/chat` takes `{ input: string }` without stored multi-turn history, whereas `POST /api/v1/chat/completions` and `POST /api/ag-ui` forward the caller's `messages` history to the data agent.
 - **Identity passed to a non-Node backend:** When a tool in `tools` calls a Go, Python or other backend, pass the caller's identity from `AgentTool.execute`'s second argument (`actor?.subject`, `tenantId`, and rights or a forwarded token) — never from the model's `args` — and refuse writes without `actor?.subject`.
-- **Protocol auth and model name:** `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui` and `/api/a2a` authenticate via `auth.authorize(request, 'chat')` (requiring `<service>:data:read`, `<service>:config:write` or `admin`, plus CSRF for browser requests unless `auth.csrf: false`). `GET /api/v1/models` returns one model named `<service>-assistant` (for example `wiki-assistant`); update protocol clients that expect a different model name.
+- **Protocol auth and model name:** `/api/v1/chat/completions`, `/api/v1/models`, `POST /api/ag-ui` and `/api/a2a` authenticate via `auth.authorize(request, 'chat')` (requiring `<service>:data:read`, `<service>:config:write` or `admin`, plus CSRF for browser requests unless `auth.csrf: false`). `GET /api/ag-ui` does not ask for this (step 2). `GET /api/v1/models` returns one model named `<service>-assistant` (for example `wiki-assistant`); update protocol clients that expect a different model name.
 
 ## 6. Show the Assistant to everyone
 
@@ -323,7 +327,7 @@ export const agents = createServiceAgents({
 Add the routes as `code/template/src/app/api/openapi.json/route.ts` does: `buildAssistantOpenApiRoutes()`, `buildAgentDefinitionOpenApiRoutes()`, the `/actions/` routes of `buildDataAgentOpenApiRoutes({ basePath: '/api/assistant' })`, and entries for the protocol, A2A and agent card addresses.
 
 - Move any existing `/api/assistant/chat` OpenAPI entry from the config/admin right to `<service>:data:read` (proposals under `/api/assistant/proposals/{id}/*` and `/api/agents*` still require `<service>:config:write` or `admin`).
-- Required rights for the new entries: `/api/assistant/actions/{id}/confirm|reject`, `POST /api/v1/chat/completions`, `GET /api/v1/models`, `GET`/`POST /api/ag-ui`, and `POST /api/a2a` (Assistant skill) need `<service>:data:read` (or `<service>:config:write` / `admin`; custom A2A skills and methods need their own `right`); `GET /.well-known/agent-card.json` is public.
+- Required rights for the new entries: `/api/assistant/actions/{id}/confirm|reject`, `POST /api/v1/chat/completions`, `GET /api/v1/models`, `POST /api/ag-ui`, and `POST /api/a2a` (Assistant skill) need `<service>:data:read` (or `<service>:config:write` / `admin`; custom A2A skills and methods need their own `right`); `GET /api/ag-ui` (discovery) and `GET /.well-known/agent-card.json` are public.
 - Write `GET /api/v1/models` as a literal object in `routes` (not inside a `.map(...)` tuple list) so `af-verify` reads the path as an OpenAPI declaration and not as a call:
 
 ```ts
