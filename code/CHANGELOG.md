@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/core`): `createServiceAgents` now accepts an optional `thinkingLevel` (`'off' | 'low' | 'medium' | 'high'`) for the models it builds itself (retrying once without reasoning parameters on `400`/`422`), and throws a `TypeError` when combined with `modelRoles` (configure `getThinkingLevel` on `ModelRegistry` instead).
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a `LIKE` with a constant pattern written in the SQL, an `audit_logs` read in a migration file, or a function that only builds the context for core's `ModelSlotRunner`.
 - **Non-breaking** (`@agent-fabric/core`): `createA2aHandler` now runs `options.authorize` before returning `400` Parse error or Invalid Request on empty, non-JSON, or non-JSON-RPC bodies, so unauthenticated or unauthorized callers receive `401`/`403`.
 

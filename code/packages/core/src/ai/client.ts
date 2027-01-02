@@ -365,36 +365,71 @@ export function watchForDone(response: Response, onDone: () => void): Response {
   return new Response(response.body?.pipeThrough(watcher), response);
 }
 
+type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+
+function buildReasoningExtraParams(level?: ThinkingLevel): Record<string, unknown> {
+  if (!level) return {};
+  if (level === 'off') {
+    return {
+      reasoning_effort: 'none',
+      chat_template_kwargs: { enable_thinking: false },
+    };
+  }
+  return { reasoning_effort: level };
+}
+
+function isUnsupportedReasoningParamError(err: unknown): boolean {
+  const status = (err as { status?: unknown; statusCode?: unknown } | null)?.status ??
+    (err as { statusCode?: unknown } | null)?.statusCode;
+  if (status !== 400 && status !== 422) return false;
+  const msg = String((err as { message?: unknown } | null)?.message ?? '').toLowerCase();
+  return msg.includes('reasoning') || msg.includes('chat_template_kwargs');
+}
+
 /** Adapts an `OpenAI` SDK client to the {@link ChatModel} contract. */
 export class OpenAiChatModel implements ChatModel {
   readonly model: string;
   private readonly client: OpenAI;
+  private readonly thinkingLevel?: ThinkingLevel;
 
-  constructor(client: OpenAI, model: string) {
+  constructor(client: OpenAI, model: string, options?: { thinkingLevel?: ThinkingLevel }) {
     this.client = client;
     this.model = model;
+    this.thinkingLevel = options?.thinkingLevel;
   }
 
   async complete(request: ChatRequest): Promise<ChatCompletionResult> {
     const tools = toSdkTools(request.tools);
     const signal = composeRequestSignal(request);
-    const completion = await this.client.chat.completions.create(
-      {
-        model: request.model ?? this.model,
-        messages: toSdkMessages(request.messages),
-        ...(tools ? { tools } : {}),
-        ...(request.toolChoice !== undefined ? { tool_choice: toSdkToolChoice(request.toolChoice) } : {}),
-        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-        ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.responseFormat !== undefined
-          ? { response_format: toSdkResponseFormat(request.responseFormat) }
-          : {}),
-      },
-      {
-        ...(signal ? { signal } : {}),
-        ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
-      },
-    );
+    const basePayload: OpenAI.ChatCompletionCreateParamsNonStreaming = {
+      model: request.model ?? this.model,
+      messages: toSdkMessages(request.messages),
+      ...(tools ? { tools } : {}),
+      ...(request.toolChoice !== undefined ? { tool_choice: toSdkToolChoice(request.toolChoice) } : {}),
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+      ...(request.responseFormat !== undefined
+        ? { response_format: toSdkResponseFormat(request.responseFormat) }
+        : {}),
+    };
+    const requestOptions = {
+      ...(signal ? { signal } : {}),
+      ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
+    };
+    const extraParams = buildReasoningExtraParams(this.thinkingLevel);
+    let completion: OpenAI.ChatCompletion;
+    try {
+      completion = await this.client.chat.completions.create(
+        { ...basePayload, ...extraParams } as OpenAI.ChatCompletionCreateParamsNonStreaming,
+        requestOptions,
+      );
+    } catch (err) {
+      if (Object.keys(extraParams).length > 0 && isUnsupportedReasoningParamError(err)) {
+        completion = await this.client.chat.completions.create(basePayload, requestOptions);
+      } else {
+        throw err;
+      }
+    }
 
     const choice = completion.choices[0];
     const message = choice?.message;
@@ -419,27 +454,41 @@ export class OpenAiChatModel implements ChatModel {
     const tools = toSdkTools(request.tools);
     const signal = composeRequestSignal(request);
     const stop = new AbortController();
-    const call = this.client.chat.completions.create(
-      {
-        model: request.model ?? this.model,
-        messages: toSdkMessages(request.messages),
-        stream: true,
-        stream_options: { include_usage: true },
-        ...(tools ? { tools } : {}),
-        ...(request.toolChoice !== undefined ? { tool_choice: toSdkToolChoice(request.toolChoice) } : {}),
-        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-        ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.responseFormat !== undefined
-          ? { response_format: toSdkResponseFormat(request.responseFormat) }
-          : {}),
-      },
-      {
-        signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
-        ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
-      },
-    );
+    const basePayload: OpenAI.ChatCompletionCreateParamsStreaming = {
+      model: request.model ?? this.model,
+      messages: toSdkMessages(request.messages),
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(tools ? { tools } : {}),
+      ...(request.toolChoice !== undefined ? { tool_choice: toSdkToolChoice(request.toolChoice) } : {}),
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+      ...(request.responseFormat !== undefined
+        ? { response_format: toSdkResponseFormat(request.responseFormat) }
+        : {}),
+    };
+    const callOptions = {
+      signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+      ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
+    };
+    const extraParams = buildReasoningExtraParams(this.thinkingLevel);
+    let rawResponse: Response;
+    try {
+      rawResponse = await this.client.chat.completions
+        .create(
+          { ...basePayload, ...extraParams } as OpenAI.ChatCompletionCreateParamsStreaming,
+          callOptions,
+        )
+        .asResponse();
+    } catch (err) {
+      if (Object.keys(extraParams).length > 0 && isUnsupportedReasoningParamError(err)) {
+        rawResponse = await this.client.chat.completions.create(basePayload, callOptions).asResponse();
+      } else {
+        throw err;
+      }
+    }
     let complete = false;
-    const response = watchForDone(await call.asResponse(), () => { complete = true; });
+    const response = watchForDone(rawResponse, () => { complete = true; });
     const stream = Stream.fromSSEResponse<OpenAI.ChatCompletionChunk>(response, stop, this.client);
 
     for await (const chunk of stream) {

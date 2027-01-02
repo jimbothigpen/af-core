@@ -118,7 +118,7 @@ function fromMcpTool(mcpTool: McpToolDefinition, right: string): AgentTool {
 
 Both agents use the model of the role `agent`.
 
-> With thinking off (the default), some models skip a tool call and invent an answer; set a thinking level for the agent's model if you see this.
+> With thinking off (the default), some models skip a tool call and invent an answer; pass `thinkingLevel` to `createServiceAgents`, or with your own `modelRoles` set `getThinkingLevel` on the `ModelRegistry`.
 
 Without the `modelRoles` option, `createServiceAgents` reads that role from the settings saved in `db` first, then from `AF_<SERVICE>_ROLE_AGENT` in `env` (a model saved in settings wins over `env`), and reaches the model with `OPENAI_BASE_URL` and `OPENAI_API_KEY`. It skips a saved target that names a provider (`providerId::modelKey`), so a service with a saved provider target that does not pass `modelRoles` answers `409` (`no_model_for_role`).
 

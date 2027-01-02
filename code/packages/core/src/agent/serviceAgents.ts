@@ -31,6 +31,10 @@ import { createServiceProtocols } from './serviceProtocols.js';
 import { SETTINGS_AGENT_DEFINITION } from './settingsAgent.js';
 import type { AgentSkill, AgentTool } from './types.js';
 
+type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+
+const VALID_THINKING_LEVELS = new Set<string>(['off', 'low', 'medium', 'high']);
+
 export type ServiceAgentsAction = AssistantRouteAction | DataAgentRouteAction | AgentDefinitionRouteAction;
 
 const DEFAULT_RATE_LIMIT = 30;
@@ -84,6 +88,11 @@ export interface ServiceAgentsOptions {
    * names a provider is skipped.
    */
   modelRoles?: ServiceAgentsModelRoles;
+  /**
+   * Optional thinking level for models built by core (`'off' | 'low' | 'medium' | 'high'`).
+   * Cannot be used together with `modelRoles` (configure `getThinkingLevel` on `ModelRegistry` instead).
+   */
+  thinkingLevel?: ThinkingLevel;
   env?: NodeJS.ProcessEnv;
   /**
    * Public base URL named in the A2A agent card. Defaults to `PUBLIC_URL`, else
@@ -131,12 +140,18 @@ export interface ServiceAgents {
  * The standard model roles as saved in the database. A settings manager with a
  * schema refuses the undeclared role keys, so they are read without one.
  */
-function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) {
+function savedModelRoles(
+  service: string,
+  db: DbClient,
+  env: NodeJS.ProcessEnv,
+  thinkingLevel?: ThinkingLevel,
+) {
   const saved = new ConfigManager({ store: createDbConfigStore(db), env });
   const roles = defineModelRoles(service, {
     env,
     settings: saved,
   });
+  const modelOptions = thinkingLevel !== undefined ? { thinkingLevel } : undefined;
   return {
     load: () => saved.load(),
     getSlot: (role: string) => roles.getSlot(role as StandardModelRoleKey),
@@ -144,7 +159,7 @@ function savedModelRoles(service: string, db: DbClient, env: NodeJS.ProcessEnv) 
       if (role === 'reranker') return undefined;
       return roles.resolveRole(role as StandardModelRoleKey, {
         createModel: (target) =>
-          target.providerId ? undefined : new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey),
+          target.providerId ? undefined : new OpenAiChatModel(createOpenAiClient({ env }), target.modelKey, modelOptions),
       });
     },
     resolveReranker: () => {
@@ -186,10 +201,18 @@ export function createServiceAgents(options: ServiceAgentsOptions): ServiceAgent
   const { schema, manager } = options.settings;
   const { authorize, csrf } = options.auth;
   const env = options.env ?? process.env;
+  if (options.thinkingLevel !== undefined && !VALID_THINKING_LEVELS.has(options.thinkingLevel)) {
+    throw new TypeError(`createServiceAgents option "thinkingLevel" must be one of 'off', 'low', 'medium', 'high'`);
+  }
+  if (options.thinkingLevel !== undefined && options.modelRoles) {
+    throw new TypeError(
+      'createServiceAgents option "thinkingLevel" cannot be used with "modelRoles"; configure getThinkingLevel on ModelRegistry instead',
+    );
+  }
   if (options.modelRoles) {
     assertModelRoles('createServiceAgents', options.modelRoles, ['getSlot', 'resolveReranker']);
   }
-  const saved = options.modelRoles ? undefined : savedModelRoles(options.service, db, env);
+  const saved = options.modelRoles ? undefined : savedModelRoles(options.service, db, env, options.thinkingLevel);
   const modelRoles = options.modelRoles ?? saved!;
 
   // Checks the tools now, not at the first message.
