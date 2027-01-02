@@ -200,3 +200,44 @@ describe('idempotency_keys table', () => {
     ]);
   });
 });
+
+describe('db-text-filter', () => {
+  const concatRule = 'LIKE/ILIKE string concatenation';
+  const lowerRule = 'lower(column) LIKE filters';
+
+  it('does not report a bound UUID-prefix lookup on an id column cast to text', () => {
+    const files = {
+      'src/uuid-prefix.ts': [
+        'export function findByPrefix(sql: any, tasks: any, compact: string) {',
+        '  const needle = `${compact}%`;',
+        '  return sql`lower(replace(cast(${tasks.id} as text), \'-\', \'\')) like ${needle}`;',
+        '}',
+      ].join('\n'),
+      'src/cast-only.ts': 'export const q = (sql: any, tasks: any, needle: string) => sql`cast(${tasks.id} as text) like ${needle}`;',
+      'src/pg-cast.ts': 'export const q = (sql: any, tasks: any, needle: string) => sql`lower(${tasks.id}::text) ilike ${needle}`;',
+    };
+    expect(found(concatRule, files)).toEqual([]);
+    expect(found(lowerRule, files)).toEqual([]);
+  });
+
+  it('still reports bound text searches and concatenated LIKE filters', () => {
+    const files = {
+      'src/bound-title.ts': 'export const q = (sql: any, tasks: any, q: string) => sql`${tasks.title} ilike ${\'%\' + q + \'%\'}`;',
+      'src/bound-lower-title.ts': 'export const q = (sql: any, tasks: any, q: string) => sql`lower(${tasks.title}) ilike ${\'%\' + q + \'%\'}`;',
+      'src/concat-id.ts': 'export const q = (tasks: any, needle: string) => `SELECT * FROM tasks WHERE lower(replace(cast(${tasks.id} as text), \'-\', \'\')) like ${needle}`;',
+      'src/concat-str.ts': 'export const q = (name: string) => "SELECT * FROM t WHERE name LIKE \'%" + name + "%\'";',
+      'src/lower-col.ts': 'export const q = "SELECT * FROM t WHERE lower(name) LIKE $1";',
+    };
+    expect(found(concatRule, files)).toEqual([
+      'src/bound-lower-title.ts',
+      'src/bound-title.ts',
+      'src/concat-id.ts',
+      'src/concat-str.ts',
+      'src/lower-col.ts',
+    ]);
+    expect(found(lowerRule, files)).toEqual([
+      'src/bound-lower-title.ts',
+      'src/lower-col.ts',
+    ]);
+  });
+});

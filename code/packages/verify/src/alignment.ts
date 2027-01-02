@@ -1066,6 +1066,85 @@ function usesTable(name: string): Detector {
   });
 }
 
+const ID_COLUMN_RE = /(?:^|\.)(?:id|[a-z0-9_]+_id|[a-z][a-zA-Z0-9]*Id)$/;
+
+function isSqlTaggedTemplate(node: ts.Node): node is ts.TemplateExpression {
+  const t = getTs();
+  if (!t.isTemplateExpression(node) || !t.isTaggedTemplateExpression(node.parent)) return false;
+  const tag = node.parent.tag;
+  const name = t.isIdentifier(tag) ? tag.text : t.isPropertyAccessExpression(tag) ? tag.name.text : '';
+  return name === 'sql';
+}
+
+function trailingSqlOperand(before: string): string {
+  const s = before.trimEnd();
+  if (!s) return '';
+  if (s.endsWith(')')) {
+    let depth = 0;
+    let inQuote = false;
+    let i = s.length - 1;
+    for (; i >= 0; i--) {
+      const ch = s[i]!;
+      if (ch === '\'' && s[i - 1] !== '\\') inQuote = !inQuote;
+      else if (inQuote) continue;
+      else if (ch === ')') depth++;
+      else if (ch === '(' && --depth === 0) break;
+    }
+    if (depth !== 0) return '';
+    let start = i;
+    while (start > 0 && /\s/.test(s[start - 1]!)) start--;
+    while (start > 0 && /[a-zA-Z0-9_.]/.test(s[start - 1]!)) start--;
+    return s.slice(start);
+  }
+  const match = /([a-zA-Z0-9_.:]+)$/.exec(s);
+  return match ? match[1]! : '';
+}
+
+function unwrapFirstArg(callBody: string): string {
+  let depth = 0;
+  for (let i = 0; i < callBody.length; i++) {
+    const ch = callBody[i]!;
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (ch === ',' && depth === 0) return callBody.slice(0, i).trim();
+  }
+  return callBody.trim();
+}
+
+function isIdCastToText(operand: string, holes: readonly string[]): boolean {
+  let expr = operand.trim();
+  while (expr) {
+    const fn = /^(?:lower|replace|b?trim)\s*\(([\s\S]*)\)$/i.exec(expr);
+    if (!fn) break;
+    expr = unwrapFirstArg(fn[1]!);
+  }
+  const castMatch =
+    /^cast\s*\(\s*([\s\S]+?)\s+as\s+text\s*\)$/i.exec(expr) ??
+    /^([\s\S]+?)\s*::\s*text$/i.exec(expr);
+  if (!castMatch) return false;
+  const target = castMatch[1]!.trim();
+  const holeMatch = /^__HOLE_(\d+)__$/.exec(target);
+  const col = holeMatch ? (holes[Number(holeMatch[1])] ?? '') : target;
+  return ID_COLUMN_RE.test(col.trim());
+}
+
+/** Match LIKE/ILIKE text filters while ignoring bound id-prefix lookups in `sql` tags. */
+function likeTextFilters(pattern: RegExp): Detector {
+  return nodes((node) => {
+    if (!isSqlTaggedTemplate(node)) {
+      const text = stringText(node);
+      return text !== undefined && pattern.test(text);
+    }
+    const holes = node.templateSpans.map((span) => span.expression.getText());
+    const marked = [node.head.text, ...node.templateSpans.map((span, i) => `__HOLE_${i}__${span.literal.text}`)].join('');
+    const sanitized = marked.replace(/\b(?:I?LIKE)(\s+__HOLE_\d+__)(?=\s|$|[);,])/gi, (full, rhs, offset: number) => {
+      const operand = trailingSqlOperand(marked.slice(0, offset));
+      return isIdCastToText(operand, holes) ? '=' : full;
+    }).replace(/__HOLE_\d+__/g, '?');
+    return pattern.test(sanitized);
+  });
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
@@ -1358,8 +1437,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom setInterval task loops': taskLoops,
   'ad-hoc in-memory job queues': nodes((node) =>
     getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
-  'LIKE/ILIKE string concatenation': strings(/\b(?:I?LIKE)\s+['"%?$\d]/i),
-  'lower(column) LIKE filters': strings(/\blower\s*\([^)]+\)\s+(?:I?LIKE)\b/i),
+  'LIKE/ILIKE string concatenation': likeTextFilters(/\b(?:I?LIKE)\s+['"%?$\d]/i),
+  'lower(column) LIKE filters': likeTextFilters(/\blower\s*\([^)]+\)\s+(?:I?LIKE)\b/i),
   'custom search-term tokenizers': nodes((node) =>
     /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
   'custom audit_logs inserts': strings(/\bINSERT\s+INTO\s+audit_logs?\b/i),

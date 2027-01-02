@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a bound `sql` tag `LIKE` or `ILIKE` on an id column cast to text as own `db-text-filter`; bound text searches and concatenated `LIKE`/`ILIKE` queries are still reported.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` reports own idempotency only for an `idempotency_keys` table definition or query; an `idempotency_key` column on another table is no longer reported.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a GIN index on an array or jsonb column as own full-text search; `tsvector`, the `tsquery` functions and trigram (`gin_trgm_ops`) indexes are still reported.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` reports a hand-written MCP call only where the code builds or sends a `tools/list` or `tools/call` request; a server that reads the method of an incoming request is no longer reported.
