@@ -68,7 +68,7 @@ it('detects own work or marks not-applicable for db-* group (8 ids)', () => {
     ['db-transactions', { 'src/tx.ts': 'import Database from "better-sqlite3"; import { Mutex } from "async-mutex"; void [Database, Mutex];' }],
     ['db-tenancy', { 'src/tenant.ts': 'await db.query("SET LOCAL app.tenant_id = $1", [id]);' }],
     ['db-topology', { 'src/ha.ts': 'await db.query("SELECT pg_is_in_recovery()");' }],
-    ['db-errors', { 'src/err.ts': 'if (err.code === "23505") return Response.json({ error: "dup" }, { status: 409 });' }],
+    ['db-errors', { 'src/err.ts': 'if (err.code === "23505") return Response.json({ error: err.message }, { status: 409 });' }],
     ['db-pagination', { 'src/page.ts': 'export function encodeCursor(v: unknown) { return Buffer.from(JSON.stringify(v)).toString("base64"); }' }],
   ];
   for (const [id, files] of cases) {

@@ -1134,21 +1134,115 @@ function isIdCastToText(operand: string, holes: readonly string[]): boolean {
   return ID_COLUMN_RE.test(col.trim());
 }
 
-/** Match LIKE/ILIKE text filters while ignoring bound id-prefix lookups in `sql` tags. */
+function isPlusConcat(node: ts.Node | undefined): node is ts.BinaryExpression {
+  if (!node) return false;
+  const t = getTs();
+  return t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken;
+}
+
+function concatStringText(node: ts.Node): string | undefined {
+  if (!isPlusConcat(node) || isPlusConcat(node.parent)) return undefined;
+  let hasLiteral = false;
+  const parts: string[] = [];
+  const collect = (expr: ts.Node): void => {
+    if (isPlusConcat(expr)) {
+      collect(expr.left);
+      collect(expr.right);
+      return;
+    }
+    const text = stringText(expr);
+    if (text !== undefined) {
+      hasLiteral = true;
+      parts.push(text);
+    } else {
+      parts.push('?');
+    }
+  };
+  collect(node);
+  return hasLiteral ? parts.join('') : undefined;
+}
+
+function hasSqlLikeContext(text: string, pattern: RegExp): boolean {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const re = new RegExp(pattern.source, flags);
+  for (const match of text.matchAll(re)) {
+    const offset = match.index ?? 0;
+    const likeRel = match[0].search(/\b(?:I?LIKE)\b/i);
+    if (likeRel < 0) continue;
+    const before = text.slice(0, offset + likeRel);
+    const operand = trailingSqlOperand(before);
+    if (!operand) continue;
+    const prefix = before.trimEnd().slice(0, -operand.length).trimEnd();
+    if (/\b(?:WHERE|AND|OR)(?:\s*\(\s*)*$/i.test(prefix)) return true;
+  }
+  return false;
+}
+
+/** Match LIKE/ILIKE text filters inside SQL (`sql` tags or WHERE/AND/OR clauses), ignoring bound id-prefix lookups. */
 function likeTextFilters(pattern: RegExp): Detector {
   return nodes((node) => {
-    if (!isSqlTaggedTemplate(node)) {
-      const text = stringText(node);
-      return text !== undefined && pattern.test(text);
+    if (isSqlTaggedTemplate(node)) {
+      const holes = node.templateSpans.map((span) => span.expression.getText());
+      const marked = [node.head.text, ...node.templateSpans.map((span, i) => `__HOLE_${i}__${span.literal.text}`)].join('');
+      const sanitized = marked.replace(/\b(?:I?LIKE)(\s+__HOLE_\d+__)(?=\s|$|[);,])/gi, (full, rhs, offset: number) => {
+        const operand = trailingSqlOperand(marked.slice(0, offset));
+        return isIdCastToText(operand, holes) ? '=' : full;
+      }).replace(/__HOLE_\d+__/g, '?');
+      return pattern.test(sanitized);
     }
-    const holes = node.templateSpans.map((span) => span.expression.getText());
-    const marked = [node.head.text, ...node.templateSpans.map((span, i) => `__HOLE_${i}__${span.literal.text}`)].join('');
-    const sanitized = marked.replace(/\b(?:I?LIKE)(\s+__HOLE_\d+__)(?=\s|$|[);,])/gi, (full, rhs, offset: number) => {
-      const operand = trailingSqlOperand(marked.slice(0, offset));
-      return isIdCastToText(operand, holes) ? '=' : full;
-    }).replace(/__HOLE_\d+__/g, '?');
-    return pattern.test(sanitized);
+    const concat = concatStringText(node);
+    if (concat !== undefined) return hasSqlLikeContext(concat, pattern);
+    if (isPlusConcat(node.parent)) return false;
+    const text = stringText(node);
+    return text !== undefined && hasSqlLikeContext(text, pattern);
   });
+}
+
+const READS_AUTH_HEADER_RE =
+  /\b(?:headers?\s*(?:\?\.)?\s*\.\s*authorization\b|headers?\s*(?:\?\.)?\s*\[\s*['"]authorization['"]\s*\]|(?:headers?|req|request|h)\s*(?:\?\.)?\s*\.(?:get|has|header|getHeader|hasHeader)\s*\(\s*['"]authorization['"]\s*\)|(?:get|read|has)Header\s*\([^)]*['"]authorization['"]\s*\))/i;
+
+function isBearerCheckNode(node: ts.Node): boolean {
+  if (!/^Bearer\s*$/.test(stringText(node) ?? '')) return false;
+  const t = getTs();
+  const parent = node.parent;
+  if (!parent) return false;
+  if (t.isCallExpression(parent) && parent.arguments[0] === node) {
+    return /\.(?:startsWith|split|replace|includes|indexOf|match)$/.test(callee(parent) ?? '');
+  }
+  if (t.isBinaryExpression(parent)) {
+    const op = parent.operatorToken.kind;
+    return op === t.SyntaxKind.EqualsEqualsToken ||
+      op === t.SyntaxKind.EqualsEqualsEqualsToken ||
+      op === t.SyntaxKind.ExclamationEqualsToken ||
+      op === t.SyntaxKind.ExclamationEqualsEqualsToken;
+  }
+  return false;
+}
+
+const DB_ERROR_CONTEXT_RE =
+  /\b(?:SQLITE_(?:CONSTRAINT|BUSY|ERROR)|23505|23503|23502|22P02|duplicate key value violates unique constraint|DatabaseError|SqliteError|PostgresError|databaseErrorCode)\b|(?:^|\.)(?:db|pool|client|stmt|sqlite)\s*\.\s*(?:query|execute|run|get|all|insert|update|delete|prepare)\b|\bsql\s*`/i;
+
+function isResponseCall(node: ts.Node): node is ts.CallExpression | ts.NewExpression {
+  const target = callee(node) ?? '';
+  return /^(?:Next)?Response\.json$/.test(target) ||
+    (getTs().isNewExpression(node) && target === 'Response') ||
+    /\.(?:json|send|end)$/.test(target);
+}
+
+function exposesDbErrorDetail(node: ts.Node): boolean {
+  if (!isResponseCall(node)) return false;
+  const t = getTs();
+  let leaks = false;
+  for (const arg of node.arguments ?? []) {
+    walkNodes(arg, (child) => {
+      if (t.isPropertyAccessExpression(child) &&
+        /^(?:message|detail)$/.test(child.name.text) &&
+        /(?:err|error|cause|dbErr|pgErr)|^e$/i.test(child.expression.getText())) {
+        leaks = true;
+      }
+    });
+  }
+  return leaks && DB_ERROR_CONTEXT_RE.test(surroundingFunction(node) || node.getSourceFile().text);
 }
 
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
@@ -1332,7 +1426,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /^(?:booleanToInt|intToBoolean|isoTextToTimestamp|toBoolean|toJsonText)$/i.test(node.name?.text ?? '')),
   'custom HA startup checks': strings(/\bpg_is_in_recovery\b/i),
   'SQLite replica guard': strings(/\b(?:replica|read[_-]?only).*sqlite|sqlite.*(?:replica|read[_-]?only)/i),
-  'error.message of a pg or SQLite error in a response': strings(/\b(?:SQLITE_(?:CONSTRAINT|BUSY|ERROR)|23505|23503|duplicate key value violates unique constraint)\b/i),
+  'error.message of a pg or SQLite error in a response': nodes(exposesDbErrorDetail),
   'custom SQL or connection-string scrubbing': strings(/postgres(?:ql)?:\/\/[^'"\s]+@|sqlite:\/\/\//i),
   'custom pub/sub JSON wrappers': calls(/^(?:redis|pub|sub|publisher|subscriber)\.(?:publish|subscribe|psubscribe)$/i),
   'ipaddr.js SSRF checks': packages(['ipaddr.js']),
@@ -1471,7 +1565,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom setInterval task loops': taskLoops,
   'ad-hoc in-memory job queues': nodes((node) =>
     getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
-  'LIKE/ILIKE string concatenation': likeTextFilters(/\b(?:I?LIKE)\s+['"%?$\d]/i),
+  'LIKE/ILIKE string concatenation': likeTextFilters(/\b(?:I?LIKE)\s+['%?$]/i),
   'lower(column) LIKE filters': likeTextFilters(/\blower\s*\([^)]+\)\s+(?:I?LIKE)\b/i),
   'custom search-term tokenizers': nodes((node) =>
     /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
@@ -1495,8 +1589,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
   'custom API key tables': usesTable('api_keys'),
   'custom Bearer key middleware': nodes((node) =>
-    /(?:auth|bearer|apiKey)/i.test(surroundingFunction(node)) &&
-    /^Bearer\s*$/.test(stringText(node) ?? '')),
+    isBearerCheckNode(node) && READS_AUTH_HEADER_RE.test(surroundingFunction(node))),
   'custom introspection TTL caches': nodes((node) =>
     /introspect/i.test(surroundingFunction(node)) &&
     getTs().isNewExpression(node) &&

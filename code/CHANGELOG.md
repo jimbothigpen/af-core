@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports `LIKE`/`ILIKE` only inside SQL, custom `Bearer` middleware only when reading an incoming `Authorization` header, and `db-errors` only when a pg or SQLite error's `message` or `detail` goes into a response.
+
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now also detects `redis` v4 `createClient()` and `new IORedis.Cluster()`, arrow-function and method forms of custom role fallback runners and gateway endpoint resolvers, and `.replaceAll()` or non-standard redaction placeholders in custom PII redactors.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a bound `sql` tag `LIKE` or `ILIKE` on an id column cast to text as own `db-text-filter`; bound text searches and concatenated `LIKE`/`ILIKE` queries are still reported.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` reports own idempotency only for an `idempotency_keys` table definition or query; an `idempotency_key` column on another table is no longer reported.
