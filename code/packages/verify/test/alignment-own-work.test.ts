@@ -71,6 +71,7 @@ describe('mutation logging', () => {
     expect(found(rule, {
       'src/tree.ts': 'export function auditDependencies(names: string[]) { const seen = new Tree(); for (const n of names) seen.insert(n); return seen; }',
       'src/report.ts': 'export async function runSecurityAudit() { await db.insert(scanResults).values({ score: 1 }); }',
+      'src/batch-report.ts': 'export async function runSecurityAudit() { await db.insert(scanResults).values([{ score: 1 }]); }',
     })).toEqual([]);
   });
 
@@ -79,7 +80,8 @@ describe('mutation logging', () => {
       'src/drizzle.ts': 'export async function writeAudit(row: any) { await db.insert(auditLogs).values(row); }',
       'src/supabase.ts': 'export async function audit(row: any) { await client.from("audit_log").insert(row); }',
       'src/shape.ts': 'export async function auditChange(actorId: string) { await db.insert(events).values({ actorId, action: "delete" }); }',
-    })).toEqual(['src/drizzle.ts', 'src/shape.ts', 'src/supabase.ts']);
+      'src/batch.ts': 'export async function auditChanges(actorId: string) { await db.insert(events).values([{ actorId, action: "delete" }]); }',
+    })).toEqual(['src/batch.ts', 'src/drizzle.ts', 'src/shape.ts', 'src/supabase.ts']);
   });
 });
 
@@ -176,6 +178,13 @@ describe('GIN index', () => {
       ),
       'migrations/trigram.ts': migration('CREATE INDEX notes_title_idx ON notes USING GIN (title gin_trgm_ops)'),
     })).toEqual(['migrations/column.ts', 'migrations/expression.ts', 'migrations/indexed.ts', 'migrations/trigram.ts']);
+  });
+
+  it('is full-text search in a sql tagged query', () => {
+    expect(found(rule, {
+      'src/search.ts': 'export async function search(db: any, term: string) { return db.execute(sql`SELECT * FROM docs WHERE to_tsquery(${term}) @@ body`); }',
+      'src/phrase.ts': 'export async function search(db: any, term: string) { return db.execute(sql`SELECT * FROM docs WHERE phraseto_tsquery(${term}) @@ body`); }',
+    })).toEqual(['src/phrase.ts', 'src/search.ts']);
   });
 });
 
@@ -468,7 +477,9 @@ describe('custom Bearer key middleware', () => {
     expect(found(rule, {
       'src/headers-get.ts': 'export function bearerAuth(req: Request) { const h = req.headers.get("authorization"); if (!h?.startsWith("Bearer ")) return new Response("Unauthorized", { status: 401 }); return h.slice(7); }',
       'src/headers-prop.ts': 'export function checkApiKey(req: { headers: { authorization?: string } }) { const [scheme, token] = (req.headers.authorization ?? "").split(" "); if (scheme !== "Bearer") return null; return token; }',
-    })).toEqual(['src/headers-get.ts', 'src/headers-prop.ts']);
+      'src/next-await.ts': 'export async function bearerAuth() { const h = (await headers()).get("authorization"); if (!h?.startsWith("Bearer ")) return new Response("Unauthorized", { status: 401 }); return h.slice(7); }',
+      'src/next-sync.ts': 'export function bearerAuth() { const h = headers().get("authorization"); if (!h?.startsWith("Bearer ")) return new Response("Unauthorized", { status: 401 }); return h.slice(7); }',
+    })).toEqual(['src/headers-get.ts', 'src/headers-prop.ts', 'src/next-await.ts', 'src/next-sync.ts']);
   });
 });
 
