@@ -45,6 +45,8 @@ export interface DbTable {
   foreignKeys: DbForeignKey[];
   /** Check-constraint expressions. */
   checks: string[];
+  /** True for SQLite FTS5 virtual and shadow tables created by core fullTextMigrations. */
+  coreFulltext?: boolean;
 }
 export type DbBackend = 'pg' | 'sqlite';
 
@@ -147,6 +149,10 @@ function missingReferences(table: DbTable): string[] {
 /** PostgreSQL cuts names after 63 bytes; a longer wanted name can only keep its beginning and its ending. */
 const MAX_NAME = 63;
 
+function isCoreFulltextTable(backend: DbBackend, table: DbTable): boolean {
+  return backend === 'sqlite' && Boolean(table.coreFulltext);
+}
+
 export function checkTable(
   backend: DbBackend,
   table: DbTable,
@@ -157,7 +163,8 @@ export function checkTable(
   const add = (rule: number, column: string, present: string, wanted: string): void => {
     findings.push({ rule, table: table.name, column, present, wanted });
   };
-  const coreTable = CORE_TABLES.has(table.name) || table.name.startsWith('af_');
+  const coreOwned = CORE_TABLES.has(table.name) || isCoreFulltextTable(backend, table);
+  const coreTable = coreOwned || table.name.startsWith('af_');
   const shape = shapes?.[table.name];
 
   if (shape) {
@@ -179,7 +186,7 @@ export function checkTable(
     return findings;
   }
   if (coreTable) {
-    if (!CORE_TABLES.has(table.name)) add(8, '', table.name, 'af_ names reserved for core');
+    if (!coreOwned) add(8, '', table.name, 'af_ names reserved for core');
     return findings;
   }
 
@@ -289,8 +296,9 @@ export function checkDatabase(
   const tableNames = tables.map((t) => t.name);
   for (const table of [...tables].sort((a, b) => a.name.localeCompare(b.name))) {
     if (excepted.has(table.name)) continue;
+    const coreOwned = CORE_TABLES.has(table.name) || isCoreFulltextTable(backend, table);
     const tableFindings = checkTable(backend, table, shapes, tableNames);
-    if (!CORE_TABLES.has(table.name)) {
+    if (!coreOwned) {
       for (const fk of table.foreignKeys) {
         const source = table.columns.find((c) => c.name === fk.column);
         const target = tables.find((t) => t.name === fk.table)?.columns.find((c) => c.name === fk.target);
@@ -300,12 +308,12 @@ export function checkDatabase(
       }
     }
     findings.push(...tableFindings);
-    if (CORE_TABLES.has(table.name) && !shapes?.[table.name]) notCompared.push(table.name);
+    if (coreOwned && !shapes?.[table.name]) notCompared.push(table.name);
     const updated = table.columns.some((c) => c.name === 'updated_at');
-    if (!updated && !CORE_TABLES.has(table.name) && !table.name.startsWith('af_')) {
+    if (!updated && !coreOwned && !table.name.startsWith('af_')) {
       hints.push(`${table.name}: no updated_at; add it where rows change`);
     }
-    if (!CORE_TABLES.has(table.name) && !table.name.startsWith('af_')) {
+    if (!coreOwned && !table.name.startsWith('af_')) {
       for (const name of missingReferences(table)) {
         if (!namesTableHere(name, tableNames)) hints.push(`${table.name}.${name}: names no table of this database; add a foreign key if it does`);
       }
@@ -336,17 +344,44 @@ function sqliteChecks(sql: string): string[] {
   return checks;
 }
 
+const FTS5_VIRTUAL_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\b[\s\S]*\bUSING\s+fts5\s*\(/i;
+const FTS5_SHADOW_SUFFIXES = ['_data', '_idx', '_content', '_docsize', '_config'] as const;
+
+function coreSqliteFulltextNames(
+  db: import('better-sqlite3').Database,
+  tableSqlByName: ReadonlyMap<string, string | null>,
+): Set<string> {
+  const result = new Set<string>();
+  if (!tableSqlByName.has('_af_fulltext_meta')) return result;
+  const hasTableName = db
+    .prepare("SELECT 1 FROM pragma_table_info('_af_fulltext_meta') WHERE name = 'table_name'")
+    .get();
+  if (!hasTableName) return result;
+  const rows = db.prepare<[], { table_name: string }>('SELECT table_name FROM _af_fulltext_meta').all();
+  for (const { table_name } of rows) {
+    const ftsName = `${table_name}_fts`;
+    const sql = tableSqlByName.get(ftsName);
+    if (!sql || !FTS5_VIRTUAL_TABLE.test(sql)) continue;
+    result.add(ftsName);
+    for (const suffix of FTS5_SHADOW_SUFFIXES) {
+      result.add(`${ftsName}${suffix}`);
+    }
+  }
+  return result;
+}
+
 /** Reads SQLite structure only, from a copy. Rows are never read. */
 export function inspectSqlite(file: string): DbTable[] {
   const require = createRequire(import.meta.url);
   const Database = require('better-sqlite3') as typeof import('better-sqlite3');
   const db = new Database(file, { readonly: true, fileMustExist: true });
   try {
-    const names = db
-      .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-      .all()
-      .map((row) => row.name);
-    return names.map((name) => {
+    const tableRows = db
+      .prepare<[], { name: string; sql: string | null }>("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+      .all();
+    const tableSqlByName = new Map(tableRows.map((row) => [row.name, row.sql]));
+    const coreFulltext = coreSqliteFulltextNames(db, tableSqlByName);
+    return tableRows.map(({ name, sql }) => {
       const columns = db.prepare<[string], { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }>('SELECT * FROM pragma_table_info(?)').all(name);
       const indexes = db.prepare<[string], { name: string; unique: number; origin: string }>('SELECT * FROM pragma_index_list(?)').all(name).flatMap((index) => {
         if (index.origin !== 'c' || index.name.startsWith('sqlite_autoindex_')) return [];
@@ -355,14 +390,14 @@ export function inspectSqlite(file: string): DbTable[] {
         return [{ name: index.name, columns: cols, unique: index.unique === 1 }];
       });
       const fks = db.prepare<[string], { from: string; table: string; to: string }>('SELECT * FROM pragma_foreign_key_list(?)').all(name).map((fk) => ({ column: fk.from, table: fk.table, target: fk.to }));
-      const sql = db.prepare<[string], { sql: string | null }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql ?? '';
-      const checks = sqliteChecks(sql);
+      const checks = sqliteChecks(sql ?? '');
       return {
         name,
         columns: columns.map((c) => ({ name: c.name, type: c.type.toLowerCase(), primary: c.pk > 0, nullable: c.notnull === 0, default: c.dflt_value })),
         indexes: indexes.filter((i) => i.columns.length > 0),
         foreignKeys: fks,
         checks,
+        ...(coreFulltext.has(name) ? { coreFulltext: true } : {}),
       };
     });
   } finally {
