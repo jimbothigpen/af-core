@@ -118,6 +118,8 @@ function fromMcpTool(mcpTool: McpToolDefinition, right: string): AgentTool {
 
 Both agents use the model of the role `agent`.
 
+> With thinking off (the default), some models skip a tool call and invent an answer; set a thinking level for the agent's model if you see this.
+
 Without the `modelRoles` option, `createServiceAgents` reads that role from the settings saved in `db` first, then from `AF_<SERVICE>_ROLE_AGENT` in `env` (a model saved in settings wins over `env`), and reaches the model with `OPENAI_BASE_URL` and `OPENAI_API_KEY`. It skips a saved target that names a provider (`providerId::modelKey`), so a service with a saved provider target that does not pass `modelRoles` answers `409` (`no_model_for_role`).
 
 The agents call the role through `createFallbackLLM`: when a model call fails or passes the `timeoutMs` of its target, the same call goes to the next saved target. Only the model call is repeated, so a tool that already ran does not run again. To use this, save more than one target for the role, for example `AF_WIKI_ROLE_AGENT='first-model, second-model'`. With your own `modelRoles`, return the model of `roles.resolveRole` (a catalogue of `defineModelRoles`), which holds all targets; a model built from the first target alone has no fallback.
