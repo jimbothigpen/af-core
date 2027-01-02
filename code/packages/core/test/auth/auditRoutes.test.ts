@@ -8,6 +8,7 @@ import {
 import {
   coreMigrations,
   createDbClient,
+  DEFAULT_TEXT_FILTER_MAX_CHARS,
   fullTextMigrations,
   runAdvisoryMigrations,
   writeMutationAudit,
@@ -296,6 +297,32 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
         expect((await router(new Request('http://localhost/api/audit?search=deployment&q=deploy'))).status).toBe(400);
         expect((await router(new Request('http://localhost/api/audit?search=deployment&cursor=abc'))).status).toBe(400);
+      });
+
+      it('returns 400 invalid_query for a too long ?search= and accepts one of exactly the maximum', async () => {
+        const fts = fullTextMigrations({
+          table: 'audit_logs',
+          idColumn: 'id',
+          columns: ['action', 'actor', 'resource_type', 'resource_id', 'summary'],
+        });
+        await runAdvisoryMigrations(client, { migrations: [...coreMigrations, ...fts] });
+        await writeMutationAudit(client, { actor: 'alice', action: 'deploy.run', summary: 'Deployment started', tenantId: 'acme' });
+
+        const { router } = setup({
+          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
+          canRead: true,
+        });
+        const get = (search: string) =>
+          router(new Request(`http://localhost/api/audit?${new URLSearchParams({ search })}`));
+
+        const atMax = 'deployment' + 'deployment'.padStart(DEFAULT_TEXT_FILTER_MAX_CHARS - 'deployment'.length);
+        const ok = await get(atMax);
+        expect(ok.status).toBe(200);
+        expect(((await ok.json()) as { items: unknown[] }).items).toHaveLength(1);
+
+        const refused = await get('a'.repeat(DEFAULT_TEXT_FILTER_MAX_CHARS + 1));
+        expect(refused.status).toBe(400);
+        expect(((await refused.json()) as { error: string }).error).toBe('invalid_query');
       });
 
       it('expands ?actor= via actorIds option while keeping tenant isolation', async () => {

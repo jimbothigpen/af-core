@@ -34,6 +34,8 @@ import {
   type AuditStore,
   type SqliteDbClient,
   type WriteAuditLogOptions,
+  DEFAULT_TEXT_FILTER_MAX_CHARS,
+  TextFilterError,
 } from '../../src/db/index.js';
 import { core044 } from './normalizeFixture.js';
 import { createPgTestSchema, getTestDatabaseUrl, logPgSkip, type PgTestSchema } from '../pg/helpers.js';
@@ -1174,6 +1176,26 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       await expect(
         listAudit(dbClient, { tenantId: 'acme', search: 'deployment', cursor: encodeCursor({ createdAt: new Date(), id: lowId }) }),
       ).rejects.toThrow();
+    });
+
+    it('refuses a search longer than the text filter maximum and accepts one of exactly that length', async () => {
+      const fts = fullTextMigrations({
+        table: 'audit_logs',
+        idColumn: 'id',
+        columns: ['action', 'actor', 'resource_type', 'resource_id', 'summary'],
+      });
+      await runAdvisoryMigrations(dbClient, { migrations: [...coreMigrations, ...fts] });
+      await writeAudit(dbClient, { actor: 'alice', action: 'deploy.run', summary: 'Deployment started', tenantId: 'acme' });
+
+      // Two matching words separated by spaces, so the length is exact and the search still hits.
+      const atMax = 'deployment' + 'deployment'.padStart(DEFAULT_TEXT_FILTER_MAX_CHARS - 'deployment'.length);
+      expect(atMax).toHaveLength(DEFAULT_TEXT_FILTER_MAX_CHARS);
+      const res = await listAudit(dbClient, { tenantId: 'acme', search: atMax });
+      expect(res.items).toHaveLength(1);
+
+      await expect(
+        listAudit(dbClient, { tenantId: 'acme', search: 'a'.repeat(DEFAULT_TEXT_FILTER_MAX_CHARS + 1) }),
+      ).rejects.toThrow(TextFilterError);
     });
   });
 }
