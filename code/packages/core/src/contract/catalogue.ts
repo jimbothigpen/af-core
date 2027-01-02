@@ -314,6 +314,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service lets admins change its own settings at runtime.',
     replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms', 'custom /api/infra-settings routes'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'settings-store',
@@ -1400,6 +1401,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service runs an autonomous tool-calling LLM agent loop.',
     replaces: ['custom tool-calling while loops', '@langchain/langgraph'],
     required: false,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
   entry({
@@ -1419,6 +1421,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service streams agent events over Server-Sent Events.',
     replaces: ['eventsource-parser', 'custom ReadableStream SSE encoders'],
     required: false,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
   entry({
@@ -1459,6 +1462,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes built-in agents that admins can toggle or customize with additional instructions.',
     replaces: ['hand-written agent definition registries and /api/agents routes'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'settings-agent',
@@ -1485,6 +1490,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes the admin settings assistant chat and proposal apply/reject endpoints.',
     replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'data-agent',
@@ -1513,6 +1520,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
       'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting, behind the same Assistant as the settings agent, also over chat completions, AG-UI and A2A.',
     replaces: ['per-service assistant chat loops with hand-rolled rights checks'],
     required: false,
+    everyService: true,
   }),
 
   // ── a2a ───────────────────────────────────────────────────────────────────
@@ -1538,6 +1546,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
     replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
     required: false,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
 
@@ -1552,6 +1561,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
     replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
     required: false,
+    everyService: true,
     includedIn: ['createServiceAgents'],
   }),
 
@@ -1774,6 +1784,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service has a UI: the Assistant page and the Agents settings section.',
     replaces: ['custom assistant chat panels', 'custom config diff proposal UIs', 'own settings assistants'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'ui-activity-list',
@@ -2028,6 +2039,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-specialists',
@@ -2052,6 +2064,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'pii-guard',

@@ -1,38 +1,3 @@
 {
-  "alignment": {
-    "noPlace": {
-      "db-errors": "The service delegates database error normalization in MCP responses to core handlers and has no service-specific database error classifier.",
-      "route-table": "The service uses Next.js App Router routing and delegates shared HTTP handlers to core/models rather than maintaining its own Web Standard request route table.",
-      "background-jobs": "The service defines no cancellable background jobs or periodic interval tasks of its own; event-log pruning is managed by core.",
-      "ui-oauth-consent": "The service supports user sign-in but does not act as an OAuth authorization server or ask users to approve OAuth clients.",
-      "db-tenancy": "The service only stores example rows keyed by tenantId in SQLite/PostgreSQL without PostgreSQL RLS tenant isolation helpers.",
-      "db-topology": "The service does not perform multi-replica database/cache topology checks.",
-      "db-text-filter": "The service does not filter SQL rows by user-typed search strings across text columns.",
-      "db-full-text-search": "The service does not perform full-text search over PostgreSQL or SQLite tables.",
-      "mcp-contract": "The service delegates MCP tool registration and validation to createMcpHandler and verifies tool prefixes via af-verify.",
-      "capability-catalogue": "The service does not inspect the core/models capability catalogue at runtime.",
-      "mcp-output-budget": "The service's example MCP tools return small fixed objects without structured output budgeting.",
-      "mcp-skills": "The service does not serve progressive-disclosure MCP skills.",
-      "mcp-events-subscribe": "The service only publishes example.created MCP events and does not subscribe to remote MCP events.",
-      "idempotency": "The service has no mutating HTTP routes requiring Idempotency-Key deduplication.",
-      "body-limit": "The service delegates all JSON-body HTTP routes to @agent-fabric/core and @agent-fabric/models handlers and does not parse request bodies directly.",
-      "safe-fetch": "The service makes no outbound request of its own; @agent-fabric/core and @agent-fabric/models call the addresses an admin saved.",
-      "webhook-delivery": "The service does not deliver outbound signed webhook POST requests.",
-      "redis-cache": "The service does not cache JSON values in Redis.",
-      "distributed-lock": "The service does not coordinate exclusive work across replicas with a distributed lock.",
-      "redis-pubsub": "The service does not publish or subscribe to Redis pub/sub channels.",
-      "blob-storage": "The service does not store or retrieve binary files or blobs.",
-      "telemetry-traces": "The service does not emit OpenTelemetry trace spans.",
-      "secret-store": "The service does not store or resolve externalized secrets via OpenBao or SQL.",
-      "secret-token": "The service or standalone proxy does not sign or verify HMAC tokens or payloads.",
-      "embeddings": "The service stores no vectors and compares none.",
-      "text-chunking": "The service does not count tokens or split text into chunks.",
-      "agent-run-files": "The service does not read or write agent run-folder files.",
-      "ui-form": "The service delegates settings form rendering to SettingsPage in @agent-fabric/core/ui.",
-      "ui-dialog": "The service delegates modal and one-time secret dialogs to @agent-fabric/core/ui.",
-      "ui-table": "The service delegates tabular user display to UsersView in @agent-fabric/core/ui.",
-      "ui-search": "The service delegates user list search/filtering to UsersView in @agent-fabric/core/ui.",
-      "secret-encryption": "The service encrypts nothing itself; ConfigManager and the MCP server registry encrypt the saved keys."
-    }
-  }
+  "alignment": {}
 }

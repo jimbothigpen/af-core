@@ -166,7 +166,10 @@ describe('an import the file never reads', () => {
       'src/pii.ts': `import { scrubPii } from '@agent-fabric/models/pii-guard';\nexport const scrub = 0;`,
     });
     const report = checkAlignment(dir, entries());
-    for (const id of picked) expect(state(report, id), id).toBe('unanswered');
+    for (const id of picked) {
+      const entry = catalogue.find((item) => item.id === id)!;
+      expect(state(report, id), id).toBe(entry.everyService ? 'unanswered' : 'not-applicable');
+    }
   });
 
   it('is a use when the file reads it', () => {
@@ -371,22 +374,22 @@ describe('no place for af-keys-introspection: only the authority itself', () => 
     ['package.json', named('af-keys')],
     ['go.mod', { 'go.mod': 'module example.com/fleet/af-keys\n' }],
     ['pyproject.toml', { 'pyproject.toml': '[project]\nname = "af-keys"\n' }],
-  ])('passes for af-keys named in %s', (_file, files) => {
-    const report = judge(files);
+  ])('passes without noPlace when no introspection work in %s', (_file, files) => {
+    const report = checkAlignment(tempDir(files), [introspection]);
     expect(report.errors).toEqual([]);
-    expect(state(report, 'af-keys-introspection')).toBe('no-place');
+    expect(state(report, 'af-keys-introspection')).toBe('not-applicable');
   });
 
-  it.each(['af-xyz', 'af-keys-proxy', '@other/af-keys', 'keys'])('fails for the service %s', (name) => {
+  it.each(['af-xyz', 'af-keys-proxy', '@other/af-keys', 'keys'])('marks old noPlace as removable for %s when no work', (name) => {
     const report = judge(named(name));
-    expect(state(report, 'af-keys-introspection')).toBe('unanswered');
-    expect(report.errors.join('\n')).toContain('only for the service af-keys');
+    expect(state(report, 'af-keys-introspection')).toBe('not-applicable');
+    expect(report.errors.join('\n')).toMatch(/remove/i);
   });
 
-  it('fails when only the folder is called af-keys', () => {
+  it('marks old noPlace as removable when only the folder is called af-keys', () => {
     const dir = join(tempDir(), 'af-keys');
     write(dir, answer);
-    expect(checkAlignment(dir, [introspection]).errors.join('\n')).toContain('only for the service af-keys');
+    expect(checkAlignment(dir, [introspection]).errors.join('\n')).toMatch(/remove/i);
   });
 });
 
@@ -408,9 +411,9 @@ describe('no place for ui-oauth-consent: not for an OAuth authorization server',
     ['a test that fakes a provider', { 'test/fake.ts': `app.get('/oauth/token', () => 1);` }],
     ['a Go client', { 'main.go': 'var u = issuer + "/oauth/token"\nvar v = "https://id.example/oauth/token"' }],
   ])('passes for %s', (_what, files) => {
-    const report = judge(files);
+    const report = checkAlignment(service(files), [consent]);
     expect(report.errors).toEqual([]);
-    expect(state(report, 'ui-oauth-consent')).toBe('no-place');
+    expect(state(report, 'ui-oauth-consent')).toBe('not-applicable');
   });
 
   it.each<[string, Record<string, string>]>([
@@ -504,9 +507,9 @@ describe('report', () => {
     const file = join(tempDir(), 'out/xyz.json');
     const result = await alignmentCheck(dir, { reportFile: file })(runOptions);
     expect(result.ok).toBe(false);
-    expect(result.output).toContain('| area | used | own | excepted | no place | same rules | unanswered |');
-    expect(result.output).toContain('| db | 1 | 0 | 0 | 0 | 0 | 0 |');
-    expect(result.output).toContain('| ops | 0 | 0 | 0 | 0 | 0 | 1 |');
+    expect(result.output).toContain('| area | used | own | excepted | no place | same rules | not applicable | unanswered |');
+    expect(result.output).toContain('| db | 1 | 0 | 0 | 0 | 0 | 0 | 0 |');
+    expect(result.output).toContain('| ops | 0 | 0 | 0 | 0 | 0 | 0 | 1 |');
     const report = JSON.parse(readFileSync(file, 'utf8')) as AlignmentReport;
     expect(report).toMatchObject({ kind: 'af-alignment-report', service: 'af-xyz', coreVersion: '9.0.0' });
     expect(report.entries.map((item) => [item.id, item.state])).toEqual([['client', 'used'], ['health', 'unanswered']]);
@@ -671,8 +674,10 @@ describe('command line', () => {
     mkdirSync(join(dir, 'node_modules/@agent-fabric'), { recursive: true });
     symlinkSync(corePackage, join(dir, 'node_modules/@agent-fabric/core'), 'dir');
     const unanswered = checkAlignment(dir, catalogue);
-    expect(unanswered.errors).toHaveLength(catalogue.length);
-    const noPlace = catalogue.filter((item) => !item.required && !item.everyService).map((item) => item.id);
+    expect(unanswered.errors.length).toBeGreaterThan(0);
+    const noPlace = catalogue
+      .filter((item) => !item.required && !item.everyService && checkAlignment(dir, [item]).entries[0]!.state === 'unanswered')
+      .map((item) => item.id);
     write(dir, config({
       noPlace: Object.fromEntries(noPlace.map((id) => [id, 'test fixture'])),
       exceptions: catalogue.filter((item) => item.required || item.everyService).map((item) => ({ id: item.id, ...approved })),
@@ -693,15 +698,14 @@ describe('command line', () => {
     expect(report.errors.some((err) => err.includes('noPlace "body-limit" has an own version'))).toBe(true);
   });
 
-  it('allows noPlace for body-limit when only test or response calls read bodies', () => {
+  it('allows body-limit to be not-applicable when only test or response calls read bodies', () => {
     const bodyLimit = catalogue.find((item) => item.id === 'body-limit')!;
     const dir = service({
-      ...config({ noPlace: { 'body-limit': 'delegated to core handlers' } }),
       'src/client.ts': 'export async function load() { const response = await fetch("/api/x"); return response.json(); }',
       'test/route.test.ts': 'export async function check(req: Request) { return req.json(); }',
     });
-    const report = checkAlignment(dir, [bodyLimit], undefined, ['body-limit']);
-    expect(state(report, 'body-limit')).toBe('no-place');
+    const report = checkAlignment(dir, [bodyLimit]);
+    expect(state(report, 'body-limit')).toBe('not-applicable');
     expect(report.errors).toEqual([]);
   });
 });
@@ -819,34 +823,26 @@ describe('parts that ServiceDocument and ServiceShell bring along', () => {
       const report = checkAlignment(service({ 'src/layout.tsx': code }), picked);
       return ['ui-theme', 'suite-icons'].map((id) => state(report, id));
     };
-    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';\nexport const doc = ServiceDocument;`)).toEqual(['used', 'unanswered']);
+    expect(states(`import { ServiceDocument } from '@agent-fabric/core/next/document';\nexport const doc = ServiceDocument;`)).toEqual(['used', 'not-applicable']);
     expect(states(`import { ServiceShell } from '@agent-fabric/core/next';\nexport const shell = ServiceShell;`)).toEqual(['used', 'used']);
-    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['unanswered', 'unanswered']);
+    expect(states(`import { ServiceShell } from './shell';\nexport const shell = ServiceShell;`)).toEqual(['not-applicable', 'not-applicable']);
   });
 });
 
 describe('everyService model settings entries', () => {
-  const EVERY_SERVICE_IDS = [
-    'settings-schema',
-    'settings-store',
-    'ai-roles',
-    'model-providers',
-    'model-catalogue',
-    'model-provider-routes',
-    'model-role-routes',
-    'ui-settings-page',
-  ] as const;
+  const EVERY_SERVICE_IDS = catalogue.filter((item) => item.everyService).map((item) => item.id);
 
   const otherNonEvery = (): Record<string, string> =>
     Object.fromEntries(
       catalogue
-        .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id as (typeof EVERY_SERVICE_IDS)[number]))
+        .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id) &&
+          checkAlignment(service(), [item]).entries[0]!.state === 'unanswered')
         .map((item) => [item.id, 'not needed in this small service']),
     );
 
   const nonEveryIds = (): string[] =>
     catalogue
-      .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id as (typeof EVERY_SERVICE_IDS)[number]))
+      .filter((item) => !item.required && !EVERY_SERVICE_IDS.includes(item.id))
       .map((item) => item.id);
 
   const requiredExceptions = () =>
@@ -938,7 +934,7 @@ describe('everyService model settings entries', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('accepts alignment.noPlace with a reason for model-specialists and models-rerank on a Node service without those features', () => {
+  it('requires model-specialists and models-rerank on a Node service even without those features', () => {
     const dir = service({
       ...asKeys,
       ...config({
@@ -947,16 +943,12 @@ describe('everyService model settings entries', () => {
           'model-specialists': 'service has no OCR or speech',
           'models-rerank': 'service has no TS reranking',
         },
-        exceptions: [
-          ...requiredExceptions(),
-          ...EVERY_SERVICE_IDS.map((id) => ({ id, ...approved })),
-        ],
+        exceptions: requiredExceptions(),
       }),
     });
     const report = checkAlignment(dir, catalogue, undefined, nonEveryIds());
-    expect(report.errors).toEqual([]);
-    expect(state(report, 'model-specialists')).toBe('no-place');
-    expect(state(report, 'models-rerank')).toBe('no-place');
+    expect(report.errors.some((err) => err.includes('noPlace "model-specialists" is a required entry'))).toBe(true);
+    expect(report.errors.some((err) => err.includes('noPlace "models-rerank" is a required entry'))).toBe(true);
   });
 });
 
@@ -1142,7 +1134,10 @@ describe('rights and audit contract used through core', () => {
     expect(state(report, rights.id)).toBe('used');
   });
 
-  it.each(['a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse', 'ai-fallback', 'reranking'])(
+  it.each([
+    'a2a-server', 'protocol-handlers', 'agent-runner', 'agent-sse',
+    'agent-definitions', 'settings-agent', 'ai-fallback', 'reranking',
+  ])(
     'counts createServiceAgents as a use of %s', (id) => {
       const dir = service({ 'src/x.ts': "import { createServiceAgents } from '@agent-fabric/core/agent';\ncreateServiceAgents({} as never);" });
       const report = checkAlignment(dir, [catalogue.find((item) => item.id === id)!]);
@@ -1152,7 +1147,7 @@ describe('rights and audit contract used through core', () => {
   it('does not count another createServiceAgents as a use of ai-fallback', () => {
     const dir = service({ 'src/x.ts': "import { createServiceAgents } from './own';\ncreateServiceAgents();" });
     const report = checkAlignment(dir, [catalogue.find((item) => item.id === 'ai-fallback')!]);
-    expect(state(report, 'ai-fallback')).toBe('unanswered');
+    expect(state(report, 'ai-fallback')).toBe('not-applicable');
   });
 
   it('is answered in af-template', () => {
@@ -1160,22 +1155,10 @@ describe('rights and audit contract used through core', () => {
     const report = checkAlignment(dir, catalogue);
     expect(state(report, rights.id)).toBe('used');
     expect(state(report, 'ai-fallback')).toBe('used');
-    const configured = JSON.parse(readFileSync(join(dir, 'af-verify.json'), 'utf8')) as {
-      alignment: { noPlace: Record<string, string> };
-    };
-    const noPlace = Object.keys(configured.alignment.noPlace);
-    // The template is no authorization server, so its ui-oauth-consent answer holds.
-    expect(state(report, 'ui-oauth-consent')).toBe('no-place');
-    const refused = noPlace.filter((id) => id !== 'ui-oauth-consent');
-    expect(report.errors).toHaveLength(refused.length);
-    const text = report.errors.join('\n');
-    // Answers the template keeps, although core's part is what the template imports and calls.
-    const inUse = ['bootstrap-config', 'db-pagination', 'in-memory-rate-limiter', 'reranking'];
-    for (const id of refused) {
-      expect(text).toContain(inUse.includes(id)
-        ? `noPlace "${id}" is in use`
-        : `noPlace "${id}" is not on the reviewed allow-list`);
-    }
+    // The template is no authorization server, so ui-oauth-consent is not applicable.
+    expect(state(report, 'ui-oauth-consent')).toBe('not-applicable');
+    // The template is the working example: it passes with no stale or missing answer.
+    expect(report.errors).toEqual([]);
   });
 });
 
@@ -1658,8 +1641,8 @@ describe('the Assistant with saved MCP servers', () => {
     const without = `import { createAssistantRoutes } from '@agent-fabric/core/agent';\ncreateAssistantRoutes({ db });`;
     const routes = `import { createMcpServerRoutes } from '@agent-fabric/core/mcp';
       export const all = { mcpServers: createMcpServerRoutes({ store: servers }) };`;
-    expect(state(mcpClient(`${registry}\n${without}`), 'mcp-client')).toBe('unanswered');
-    expect(state(mcpClient(`${registry}\n${routes}`), 'mcp-client')).toBe('unanswered');
+    expect(state(mcpClient(`${registry}\n${without}`), 'mcp-client')).toBe('not-applicable');
+    expect(state(mcpClient(`${registry}\n${routes}`), 'mcp-client')).toBe('not-applicable');
   });
 });
 
@@ -1684,7 +1667,7 @@ describe('db-pagination: core list routes count as use', () => {
       import type { createAuditRoutes } from '@agent-fabric/core/auth';
       import '@agent-fabric/core/auth';
     `);
-    expect(state(report, 'db-pagination')).toBe('unanswered');
+    expect(state(report, 'db-pagination')).toBe('not-applicable');
   });
 });
 
@@ -1724,13 +1707,13 @@ describe('webhook-delivery: createMcpHandler event webhooks count as use', () =>
     ['webhooks overwritten by a later property', `${from}const base = { eventOptions: { webhooks: ${hooks} } };\ncreateMcpHandler({ ...base, eventOptions: {} });`],
     ['an import that configures nothing', `${from}export const eventOptions = { webhooks: ${hooks} };`],
     ['another createMcpHandler', `import { createMcpHandler } from '@modelcontextprotocol/server';\ncreateMcpHandler({ eventOptions: { webhooks: ${hooks} } });`],
-  ])('is unanswered with %s', (_label, source) => {
-    expect(state(run({ 'src/mcp.ts': source }), 'webhook-delivery')).toBe('unanswered');
+  ])('is not-applicable with %s', (_label, source) => {
+    expect(state(run({ 'src/mcp.ts': source }), 'webhook-delivery')).toBe('not-applicable');
   });
 
   it('does not count a test file', () => {
     const report = run({ 'test/mcp.test.ts': `${from}createMcpHandler({ eventOptions: { webhooks: ${hooks} } });` });
-    expect(state(report, 'webhook-delivery')).toBe('unanswered');
+    expect(state(report, 'webhook-delivery')).toBe('not-applicable');
   });
 
   it('still flags a sender of the service beside the configuration', () => {
@@ -1752,7 +1735,7 @@ describe('a regex that redacts text is not actor handling', () => {
       'export const out = (value: string) => (/Bearer\\s/i.test(value) ? "***" : value);',
       'export const out = (value: string) => value.replace(/Bearer\\s+\\S+/gi, "Bearer [REDACTED]");',
       'const REDACTED = "x";\nconst BEARER = /Bearer\\s+\\S+/gi;\nexport const out = (value: string) => value.replaceAll(BEARER, REDACTED);',
-    ]) expect(actorState(source), source).toBe('unanswered');
+    ]) expect(actorState(source), source).toBe('not-applicable');
   });
 
   it('still reports a regex that reads the caller', () => {

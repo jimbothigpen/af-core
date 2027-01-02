@@ -36,7 +36,7 @@ export interface CatalogueEntry {
   includedIn?: readonly string[];
 }
 
-export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'unanswered';
+export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'not-applicable' | 'unanswered';
 
 export interface AlignmentFinding {
   replaces: string;
@@ -84,6 +84,8 @@ const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
 export const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 export const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
 const TEST_AREA = 'testing';
+/** Non-testing-area entries whose use in test files still counts (e.g. validating against core's catalogue). */
+const TEST_ALLOWED_IDS = new Set(['capability-catalogue']);
 /** Areas whose parts are meant for build scripts too. */
 const SCRIPT_AREAS = new Set(['ui', TEST_AREA]);
 const SAME_RULES_EXTENSIONS = new Set(['.go', '.py']);
@@ -1104,7 +1106,281 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   }),
   'ai (Vercel AI SDK)': packages(['ai']),
   'presidio clients': httpCalls(/presidio/i),
+  'hand-written tsvector columns and GIN indexes': strings(/\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery)\b|\bUSING\s+GIN\b/i),
+  'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
+  'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
+  'hand-written pgTable / sqliteTable copies': (scan) => {
+    const pg = calls(/^pgTable$/)(scan);
+    const sqlite = calls(/^sqliteTable$/)(scan);
+    return pg.length > 0 && sqlite.length > 0 ? [pg[0]!] : [];
+  },
+  'ad-hoc dialect value mappers': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:booleanToInt|intToBoolean|isoTextToTimestamp|toBoolean|toJsonText)$/i.test(node.name?.text ?? '')),
+  'custom HA startup checks': strings(/\bpg_is_in_recovery\b/i),
+  'SQLite replica guard': strings(/\b(?:replica|read[_-]?only).*sqlite|sqlite.*(?:replica|read[_-]?only)/i),
+  'error.message of a pg or SQLite error in a response': strings(/\b(?:SQLITE_(?:CONSTRAINT|BUSY|ERROR)|23505|23503|duplicate key value violates unique constraint)\b/i),
+  'custom SQL or connection-string scrubbing': strings(/postgres(?:ql)?:\/\/[^'"\s]+@|sqlite:\/\/\//i),
+  'custom pub/sub JSON wrappers': calls(/^(?:redis|pub|sub|publisher|subscriber)\.(?:publish|subscribe|psubscribe)$/i),
+  'ipaddr.js SSRF checks': packages(['ipaddr.js']),
+  'fs/promises file upload stores': nodes((node) =>
+    /(?:upload|blob|file)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)writeFile$/.test(callee(node) ?? '')),
+  'custom scope checks': nodes((node) =>
+    /(?:mcp|tool)/i.test(surroundingFunction(node)) &&
+    getTs().isCallExpression(node) &&
+    /\.(?:includes|has)$/.test(callee(node) ?? '') &&
+    /scope/i.test(node.getText())),
+  'JSON.stringify truncation': nodes((node) =>
+    getTs().isCallExpression(node) &&
+    /\.slice$/.test(callee(node) ?? '') &&
+    /JSON\.stringify\s*\(/.test(node.expression.getText())),
+  'unbounded tool responses': nodes((node) =>
+    getTs().isObjectLiteralExpression(node) &&
+    /content\s*:\s*\[\s*\{\s*type\s*:\s*['"]text['"]/.test(node.getText()) &&
+    !/budget|truncat|maxBytes/i.test(node.getSourceFile().text)),
+  'own mcp_client_servers table': strings(/\bmcp_client_servers\b/i),
+  'hand-written JSON-RPC calls to MCP servers': strings(/\btools\/(?:list|call)\b/),
+  'custom outbox tables': strings(/\b(?:outbox_events|mcp_outbox|event_outbox)\b/i),
+  'custom event polling/webhook dispatchers': nodes((node) =>
+    /(?:outbox|dispatchEvents|pollEvents)/i.test(surroundingFunction(node)) &&
+    /^(?:setInterval|fetch)$/.test(callee(node) ?? '')),
+  'custom event polling loops': nodes((node) =>
+    /(?:poll|subscribe).*event|event.*(?:poll|subscribe)/i.test(surroundingFunction(node)) &&
+    callee(node) === 'setInterval'),
+  'ad-hoc cursor files': strings(/(?:event|mcp)[_-]?cursor\.(?:json|txt)\b/i),
+  'custom model fallback loops': nodes((node) =>
+    getTs().isForOfStatement(node) &&
+    /model|target|provider/i.test(node.expression.getText()) &&
+    /try\s*\{/.test(node.statement.getText()) &&
+    /(?:complete|generate|chat|invoke|callModel|fetch)/i.test(node.statement.getText())),
+  'custom embedding batch loops': httpCalls(/\/embeddings\b/),
+  'custom role fallback runners': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:runRole|resolveRoleSlot|fallbackRunner)$/i.test(node.name?.text ?? '')),
+  'custom gateway endpoint resolvers': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:resolveGatewayEndpoint|buildEndpointResolver)$/i.test(node.name?.text ?? '')),
+  'custom regex PII redactors': nodes((node) =>
+    /(?:pii|redact|scrub)/i.test(surroundingFunction(node)) &&
+    /\.replace\s*\(/.test(node.getText()) &&
+    /\[(?:EMAIL|SSN|PHONE|REDACTED)/.test(node.getText())),
+  'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
+  'custom app navigation sidebars': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isJsxOpeningElement(node) &&
+    /^(?:nav|aside)$/i.test(node.tagName.getText()) &&
+    /sidebar|nav/i.test(node.getText())),
+  'custom Next.js layout shells': nodes((node) =>
+    /(?:^|\/)app\/layout\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isJsxOpeningElement(node) &&
+    /^(?:html|body)$/i.test(node.tagName.getText())),
+  'custom /api/auth/session React hooks': httpCalls(/\/api\/auth\/session\b/),
+  'custom form field wrappers': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^FormField$/i.test(node.name?.getText() ?? '')),
+  'ad-hoc settings input renderers': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    /(?:setting|config)/i.test(surroundingFunction(node)) &&
+    getTs().isJsxSelfClosingElement(node) &&
+    node.tagName.getText() === 'input'),
+  'toast notification libraries': packages(['sonner', 'react-hot-toast', 'react-toastify']),
+  'custom toast components': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:Toast|Toaster|ToastProvider)$/i.test(node.name?.getText() ?? '')),
+  'custom debounced search inputs': nodes((node) =>
+    /search/i.test(surroundingFunction(node)) && callee(node) === 'setTimeout'),
+  'ad-hoc URLSearchParams search state': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isNewExpression(node) &&
+    callee(node) === 'URLSearchParams'),
+  'custom activity feeds': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:ActivityFeed|ActivityList)$/i.test(node.name?.getText() ?? '')),
+  'custom event timeline components': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:EventTimeline|Timeline)$/i.test(node.name?.getText() ?? '')),
+  'custom manifest.json / favicon generators': nodes((node) =>
+    /manifest\.json|favicon\.ico/i.test(stringText(node) ?? '') &&
+    /(?:writeFile|Response\.json)/.test(node.getSourceFile().text)),
+  'custom bootstrap config file readers and writers': nodes((node) =>
+    /(?:bootstrap|infra).*config/i.test(surroundingFunction(node)) &&
+    /(?:readFile|writeFile)/.test(callee(node) ?? '')),
+  'saved settings in a file or on a volume': strings(/\b(?:bootstrap|settings)\.json\b/i),
+  'hand-rolled mock OIDC servers': nodes((node) =>
+    TEST_PATH_RE.test(node.getSourceFile().fileName) &&
+    /(?:^|\.)createServer$/.test(callee(node) ?? '') &&
+    /\.well-known\/openid-configuration/.test(node.getText())),
+  'ad-hoc SQLite temp file setup': nodes((node) =>
+    TEST_PATH_RE.test(node.getSourceFile().fileName) &&
+    /^(?:mkdtempSync|tmpdir)$/.test(callee(node) ?? '') &&
+    /['"`][^'"`]*\.(?:sqlite3?|db)['"`]|new\s+Database\s*\(/.test(node.getSourceFile().text) &&
+    !node.getSourceFile().text.includes('@agent-fabric/core/testing')),
+  'hand-written next.config.mjs defaults and security header rules': nodes((node) =>
+    /(?:^|\/)next\.config\.[cm]?[jt]s$/.test(node.getSourceFile().fileName) &&
+    getTs().isPropertyAssignment(node) &&
+    /^(?:headers|poweredByHeader|images|reactStrictMode)$/.test(node.name.getText()) &&
+    !node.getSourceFile().text.includes('@agent-fabric/core/next/config')),
+  'hand-written pathname matching': nodes((node) =>
+    /(?:^|\/)(?:app\/.*\/route|pages\/api\/.*|server|router)\.[cm]?[jt]sx?$/.test(node.getSourceFile().fileName) &&
+    getTs().isBinaryExpression(node) &&
+    /(?:pathname|url\.pathname)/.test(node.left.getText())),
+  'custom request validation wrappers': nodes((node) =>
+    /(?:parse|validate)(?:Body|Query|Request)/i.test(surroundingFunction(node)) &&
+    /\.safeParse$/.test(callee(node) ?? '')),
+  'custom idempotency_keys tables': strings(/\bidempotency_keys?\b/i),
+  'custom setInterval task loops': calls(/^setInterval$/),
+  'ad-hoc in-memory job queues': nodes((node) =>
+    getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
+  'LIKE/ILIKE string concatenation': strings(/\b(?:I?LIKE)\s+['"%?$\d]/i),
+  'lower(column) LIKE filters': strings(/\blower\s*\([^)]+\)\s+(?:I?LIKE)\b/i),
+  'custom search-term tokenizers': nodes((node) =>
+    /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
+  'custom audit_logs inserts': strings(/\bINSERT\s+INTO\s+audit_logs?\b/i),
+  'ad-hoc mutation logging': nodes((node) =>
+    /audit/i.test(surroundingFunction(node)) && /\.insert$/.test(callee(node) ?? '')),
+  'hand-written cross-tenant audit queries': strings(/\bFROM\s+audit_logs?\b/i),
+  'ad-hoc MCP tool naming and schema checks': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:validateMcpTool|checkToolName|validateToolSchema)$/i.test(node.name?.text ?? '')),
+  'manual spreadsheets or ad-hoc core feature inventories': nodes((node) =>
+    /(?:catalogue|inventory)/i.test(surroundingFunction(node)) &&
+    /@agent-fabric\/core\//.test(stringText(node) ?? '')),
+  'ad-hoc secret tables': strings(/\b(?:FROM|INTO)\s+secrets\b/i),
+  'ad-hoc crypto.createHmac / timingSafeEqual token helpers': nodes((node) =>
+    /(?:token|sign|verify)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)(?:createHmac|timingSafeEqual)$/.test(callee(node) ?? '')),
+  'own user settings tables': strings(/\buser_(?:settings|preferences)\b/i),
+  'personalization fields': strings(/\b(?:preferred_locale|preferred_theme|timezone_pref)\b/i),
+  'theme or language kept in the browser only': nodes((node) =>
+    /(?:locale|language|lang|theme)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
+  'custom API key tables': strings(/\bapi_keys\b/i),
+  'custom Bearer key middleware': nodes((node) =>
+    /(?:auth|bearer|apiKey)/i.test(surroundingFunction(node)) &&
+    /^Bearer\s*$/.test(stringText(node) ?? '')),
+  'custom introspection TTL caches': nodes((node) =>
+    /introspect/i.test(surroundingFunction(node)) &&
+    getTs().isNewExpression(node) &&
+    callee(node) === 'Map'),
+  'ad-hoc group-to-role mapping': nodes((node) =>
+    /(?:group|role).*map|map.*(?:group|role)/i.test(surroundingFunction(node)) &&
+    getTs().isIdentifier(node) &&
+    /^groups$/i.test(node.text)),
+  'custom Origin/Referer checks': headerContext(/^(?:origin|referer)$/i),
 };
+
+/** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
+const WORK_RULE_IDS = new Set<string>([
+  'db-client',
+  'db-migrations',
+  'db-table-shape',
+  'db-transactions',
+  'db-tenancy',
+  'db-topology',
+  'db-errors',
+  'db-pagination',
+  'db-full-text-search',
+  'redis-client',
+  'redis-cache',
+  'distributed-lock',
+  'distributed-rate-limit',
+  'redis-pubsub',
+  'safe-fetch',
+  'webhook-delivery',
+  'blob-storage',
+  'mcp-server',
+  'mcp-output-budget',
+  'mcp-client',
+  'mcp-server-registry',
+  'mcp-prm',
+  'mcp-skills',
+  'mcp-events-emit',
+  'mcp-events-subscribe',
+  'ai-client',
+  'ai-fallback',
+  'embeddings',
+  'reranking',
+  'text-chunking',
+  'model-slot-runner',
+  'pii-guard',
+  'agent-run-files',
+  'ui-shell',
+  'ui-theme',
+  'ui-auth',
+  'ui-oauth-consent',
+  'ui-primitives',
+  'ui-table',
+  'ui-form',
+  'ui-toast',
+  'ui-search',
+  'ui-dialog',
+  'ui-activity-list',
+  'tailwind-preset',
+  'suite-icons',
+  'secret-encryption',
+  'bootstrap-config',
+  'test-helpers',
+  'next-config',
+  'body-limit',
+  'ui-gate',
+  'capabilities-endpoint',
+  'openapi-spec',
+  'route-table',
+  'idempotency',
+  'background-jobs',
+  'db-text-filter',
+  'audit-record',
+  'mcp-contract',
+  'capability-catalogue',
+  'telemetry-traces',
+  'secret-store',
+  'secret-token',
+  'user-preferences',
+  'sessions',
+  'local-users',
+  'oidc-sso',
+  'api-keys',
+  'af-keys-introspection',
+  'rbac-actor',
+  'csrf-guard',
+  'auth-audit-routes',
+  'in-memory-rate-limiter',
+]);
+
+/** Additional per-id own-work detectors beyond `replaces` strings. */
+const WORK_DETECTORS: Readonly<Record<string, (context: Context) => AlignmentFinding[]>> = {
+  'db-pagination': ({ scans }) =>
+    scans
+      .filter(({ source }) => !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file))
+      .flatMap((scan) => {
+        const lines = nodes((node) =>
+          /cursor/i.test(surroundingFunction(node)) &&
+          /(?:Buffer\.from|toString)\s*\(/.test(node.getText()) &&
+          /base64/i.test(node.getText()))(scan);
+        return lines.length > 0 ? [{ replaces: 'custom base64 JSON cursor helpers', file: scan.source.file, line: lines[0]! }] : [];
+      }),
+};
+
+/** Work-presence predicates for entries whose applicability depends on service facts rather than `replaces`. */
+const WORK_APPLICABLE: Readonly<Record<string, (facts: NoPlaceFacts) => boolean>> = {
+  'ui-oauth-consent': (facts) => facts.authorizationServer !== undefined,
+};
+
+const hasWorkRule = (id: string): boolean => WORK_RULE_IDS.has(id) || id in WORK_DETECTORS;
+
+function sourceParseErrors(source: Source): string[] {
+  const t = getTs();
+  const diagnostics = (source.ast as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+  if (diagnostics.length === 0) return [];
+  const first = diagnostics[0]!;
+  const line = first.start !== undefined ? source.ast.getLineAndCharacterOfPosition(first.start).line + 1 : 1;
+  return [`${source.file}:${line}: failed to parse (${t.flattenDiagnosticMessageText(first.messageText, ' ')})`];
+}
 
 interface RouteSpec {
   kind: 'api' | 'page';
@@ -1133,9 +1409,17 @@ const ROUTES: Readonly<Record<string, RouteSpec>> = {
     kind: 'api',
     pattern: /^\/\.well-known\/oauth-protected-resource(?:\/|$)/,
   },
+  'own /api/mcp-servers routes': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?mcp-servers(?:\/|$)/,
+  },
   'custom /settings pages': {
     kind: 'page',
     pattern: /^\/settings(?:\/|$)/,
+  },
+  'custom OAuth consent pages': {
+    kind: 'page',
+    pattern: /^\/(?:oauth\/)?consent(?:\/|$)/,
   },
 };
 
@@ -1862,6 +2146,7 @@ export function checkAlignment(
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
   const answers = loadAnswers(dir);
   const errors = [...answers.errors];
+  for (const scan of scans) errors.push(...sourceParseErrors(scan.source));
   const processes = loadProcesses(dir);
   errors.push(...processes.errors.map((message) => `af-verify.json: ${message}`));
   const readers = new Set(processes.readers.keys());
@@ -1885,7 +2170,7 @@ export function checkAlignment(
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
       .filter(({ source }) =>
-        (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
+        (entry.area === TEST_AREA || TEST_ALLOWED_IDS.has(entry.id) || !TEST_PATH_RE.test(source.file)) &&
         (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
       .flatMap((scan) => {
         const line = scan.imports.find((item) => takes(entry, item))?.line ??
@@ -1894,12 +2179,19 @@ export function checkAlignment(
         return line === undefined ? [] : [`${scan.source.file}:${line}`];
       });
 
+    const context: Context = { dir, scans, files, entry, readers };
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];
     for (const text of entry.replaces) {
-      const found = search(text, { dir, scans, files, entry, readers });
+      const found = search(text, context);
       if (found) own.push(...found);
       else notSearched.push(text);
+    }
+    const extraWork = WORK_DETECTORS[entry.id]?.(context) ?? [];
+    for (const finding of extraWork) {
+      if (!own.some((existing) => existing.file === finding.file && existing.line === finding.line && existing.replaces === finding.replaces)) {
+        own.push(finding);
+      }
     }
 
     const noPlace = answers.noPlace.get(entry.id);
@@ -1915,10 +2207,18 @@ export function checkAlignment(
       }
     }
     const mustHave = entry.required || (Boolean(entry.everyService) && hasPackageJson);
+    const workPresent = own.length > 0 || (WORK_APPLICABLE[entry.id]?.(facts) ?? false);
+    const notApplicable = !mustHave && hasWorkRule(entry.id) && used.length === 0 && !workPresent && !sameRules;
     const item = (state: AlignmentState, more: Partial<AlignmentItem> = {}): AlignmentItem => ({
       id: entry.id, area: entry.area, required: entry.required, state, used, own, notSearched,
       ...(sameRules ? { sameRules } : {}), ...more,
     });
+
+    if (notApplicable) {
+      if (noPlace !== undefined) errors.push(`noPlace "${entry.id}" is not needed (no such work in service); remove it`);
+      if (exception !== undefined) errors.push(`exception for "${entry.id}" is not needed (no such work in service); remove it`);
+      return item('not-applicable');
+    }
 
     if (noPlace !== undefined) {
       if (exception) errors.push(`"${entry.id}" has both noPlace and an exception; keep one`);
@@ -1984,7 +2284,7 @@ export function checkAlignment(
 
 const COLUMNS: ReadonlyArray<[AlignmentState, string]> = [
   ['used', 'used'], ['own', 'own'], ['excepted', 'excepted'], ['no-place', 'no place'],
-  ['same-rules', 'same rules'], ['unanswered', 'unanswered'],
+  ['same-rules', 'same rules'], ['not-applicable', 'not applicable'], ['unanswered', 'unanswered'],
 ];
 
 export function formatAlignmentTable(report: AlignmentReport): string {
