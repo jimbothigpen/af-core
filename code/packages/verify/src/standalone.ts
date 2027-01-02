@@ -5,7 +5,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { CheckFn, CheckResult } from './exec.js';
@@ -81,6 +81,7 @@ const UNSET = [
   'OPENAI_BASE_URL',
   'OPENAI_API_KEY',
   'OPENAI_CUSTOM_HEADERS',
+  'OPENAI_TIMEOUT_MS',
   'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY',
   'GROQ_API_KEY',
@@ -90,8 +91,33 @@ const UNSET = [
   'OLLAMA_BASE_URL',
 ];
 
-function aloneEnv(port: number, dataDir: string): NodeJS.ProcessEnv {
-  const unset = UNSET.flatMap((name) => [[name, ''], [`${name}_FILE`, '']]);
+const MODEL_ROLE_ENV = /^AF_[A-Z0-9_]+_ROLE_[A-Z0-9_]+(?:_FILE)?$/;
+const DOTENV_FILES = ['.env.production.local', '.env.local', '.env.production', '.env'];
+
+/** `AF_<SERVICE>_ROLE_<ROLE>` names in the parent environment or the service's `.env` files, without `_FILE`. */
+function modelRoleBases(root: string): string[] {
+  const names = new Set<string>();
+  for (const name of Object.keys(process.env)) {
+    if (MODEL_ROLE_ENV.test(name)) names.add(name);
+  }
+  for (const file of DOTENV_FILES) {
+    let text: string;
+    try {
+      text = readFileSync(join(root, file), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
+      if (match && MODEL_ROLE_ENV.test(match[1]!)) names.add(match[1]!);
+    }
+  }
+  return [...new Set([...names].map((name) => (name.endsWith('_FILE') ? name.slice(0, -'_FILE'.length) : name)))];
+}
+
+function aloneEnv(root: string, port: number, dataDir: string): NodeJS.ProcessEnv {
+  const names = [...UNSET, ...modelRoleBases(root)];
+  const unset = names.flatMap((name) => [[name, ''], [`${name}_FILE`, '']]);
   return { ...Object.fromEntries(unset), ...localServiceEnv(port, dataDir) };
 }
 
@@ -116,7 +142,7 @@ async function requireReady(root: string, timeoutMs: number): Promise<void> {
   try {
     const started = spawn(process.execPath, args, {
       cwd: root,
-      env: aloneEnv(port, dataDir),
+      env: aloneEnv(root, port, dataDir),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });

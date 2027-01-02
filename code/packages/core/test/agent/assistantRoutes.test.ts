@@ -306,8 +306,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }),
       );
       expect(res.status).toBe(409);
-      const body = await res.json();
-      expect(body.message).toMatch(/models/i);
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe('no_model_for_role');
+      expect(body.message).toContain('Configure a model in the Models section of Settings');
+      expect(body.message).toContain('/settings?section=models');
     });
 
     const chat = (route: (request: Request) => Promise<Response>) =>
