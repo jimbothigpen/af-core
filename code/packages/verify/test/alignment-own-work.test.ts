@@ -144,3 +144,31 @@ describe('hand-written MCP call', () => {
     ]);
   });
 });
+
+describe('GIN index', () => {
+  const rule = 'hand-written tsvector columns and GIN indexes';
+  const migration = (...statements: string[]) =>
+    `export async function up(db: any) {\n${statements.map((sql) => `  await db.query(\`${sql}\`);\n`).join('')}}\n`;
+
+  it('is not full-text search on an array or jsonb column', () => {
+    expect(found(rule, {
+      'migrations/array.ts': migration('CREATE INDEX tasks_capabilities_idx ON tasks USING GIN (required_capabilities)'),
+      'migrations/jsonb.ts': migration(
+        'CREATE TABLE events (id text, payload jsonb)',
+        'CREATE INDEX events_payload_idx ON events USING gin (payload jsonb_path_ops)',
+      ),
+    })).toEqual([]);
+  });
+
+  it('is full-text search on a tsvector, to_tsvector or trigram expression', () => {
+    expect(found(rule, {
+      'migrations/column.ts': migration('ALTER TABLE notes ADD COLUMN body_tsv tsvector'),
+      'migrations/expression.ts': migration("CREATE INDEX notes_body_idx ON notes USING GIN (to_tsvector('english', body))"),
+      'migrations/indexed.ts': migration(
+        'ALTER TABLE docs ADD COLUMN search_vector tsvector',
+        'CREATE INDEX docs_search_idx ON docs USING GIN (search_vector)',
+      ),
+      'migrations/trigram.ts': migration('CREATE INDEX notes_title_idx ON notes USING GIN (title gin_trgm_ops)'),
+    })).toEqual(['migrations/column.ts', 'migrations/expression.ts', 'migrations/indexed.ts', 'migrations/trigram.ts']);
+  });
+});

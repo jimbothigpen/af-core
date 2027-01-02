@@ -1227,7 +1227,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   }),
   'ai (Vercel AI SDK)': packages(['ai']),
   'presidio clients': httpCalls(/presidio/i),
-  'hand-written tsvector columns and GIN indexes': strings(/\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery)\b|\bUSING\s+GIN\b/i),
+  'hand-written tsvector columns and GIN indexes': strings(/\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery|gin_trgm_ops)\b/i),
   'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
   'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
   'hand-written pgTable / sqliteTable copies': (scan) => {
