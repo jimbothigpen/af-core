@@ -109,6 +109,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'TableShapeError',
         'MigrationValueError',
         'checkTableShape',
+        'checkDeclaredTable',
         'col',
         'compareTables',
         'defineTable',
