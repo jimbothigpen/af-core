@@ -945,6 +945,89 @@ function redactsText(regex: ts.Node): boolean {
   return uses.length > 0 && uses.every(redacts);
 }
 
+// ── evidence of own work ───────────────────────────────────────────────────
+
+const SEARCH_KEY = String.raw`['"]?(?:q|query|search|filters?|term|keyword|sort)['"]?`;
+const SEARCH_KEY_RE = new RegExp(String.raw`\.(?:set|append|delete|get)\(\s*(?=['"])${SEARCH_KEY}\s*[,)]|URLSearchParams\(\s*\{[^}]*?(?<=[{,]\s*)${SEARCH_KEY}\s*[:,}]`);
+const CURRENT_PARAMS_RE = /URLSearchParams\([^)]*(?:searchParams|location\.search)/i;
+const WRITES_URL_RE = /\b(?:router|history)\??\.(?:push|replace|pushState|replaceState)\s*\(|\b(?:setSearchParams|navigate)\s*\(|location\.search\s*=(?!=)/;
+
+/** Code that claims or runs stored tasks, as opposed to a timer or a poll. */
+const TASK_WORK_RES: readonly RegExp[] = [
+  /\b(?:run|process|execute|claim|dequeue|lease|work|drain)(?:Next|Pending|Due|Queued|Scheduled|Stored)*(?:Jobs?|Tasks?)(?:Queue|Batch)?\s*\(/i,
+  /(?:job|task|queue)s?\??\.(?:claim|dequeue|lease|process|run|work|drain)(?:Next|Pending|Due)?\s*\(/i,
+  /\bclaim(?:Next)?\s*\(/,
+  /\bSKIP\s+LOCKED\b/i,
+  /\bUPDATE\s+\w*(?:jobs|tasks|job_queue|task_queue)\s+SET\b/i,
+  /\bFROM\s+\w*(?:jobs|tasks|job_queue|task_queue)\s+WHERE\b[\s\S]*\b(?:status|state|run_at|scheduled|due|locked)/i,
+  /\bfor\s*(?:await\s*)?\(\s*(?:const|let)\s+(?:job|task)\s+of\b/,
+];
+
+/** `setInterval` whose callback, with the functions of the file that it calls, works on stored tasks. */
+const taskLoops: Detector = (scan) => {
+  const t = getTs();
+  const functions = new Map<string, ts.Node>();
+  walkNodes(scan.source.ast, (node) => {
+    if ((t.isFunctionDeclaration(node) || t.isMethodDeclaration(node)) && node.name) functions.set(node.name.getText(), node);
+    if ((t.isVariableDeclaration(node) || t.isPropertyDeclaration(node)) && node.initializer &&
+      (t.isArrowFunction(node.initializer) || t.isFunctionExpression(node.initializer))) {
+      functions.set(node.name.getText(), node.initializer);
+    }
+  });
+  return nodes((node) => {
+    if (!t.isCallExpression(node) || !/^(?:(?:globalThis|window|self)\.)?setInterval$/.test(callee(node) ?? '')) return false;
+    const pending: ts.Node[] = node.arguments.slice(0, 1);
+    const seen = new Set<ts.Node>(pending);
+    for (const body of pending) {
+      if (TASK_WORK_RES.some((pattern) => pattern.test(body.getText()))) return true;
+      walkNodes(body, (child) => {
+        // A function of this file, called or passed on by name or through `this`.
+        const name = t.isIdentifier(child) ? child.text
+          : t.isPropertyAccessExpression(child) && child.expression.kind === t.SyntaxKind.ThisKeyword ? child.name.text : '';
+        const next = functions.get(name);
+        if (next && !seen.has(next)) {
+          seen.add(next);
+          pending.push(next);
+        }
+      });
+    }
+    return false;
+  })(scan);
+};
+
+const AUDIT_TARGET_RE = /audit[_-]?(?:logs?|events?|trail|entry|entries|records?|table)\b|^(?:\w+\.)?['"]?audit['"]?$/i;
+
+/** `.insert()` of audit rows: into an audit table, or of rows that name an actor and an action. */
+function insertsAuditRows(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !t.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'insert') return false;
+  const target = node.arguments[0];
+  if (AUDIT_TARGET_RE.test(node.expression.expression.getText()) || (target && AUDIT_TARGET_RE.test(target.getText()))) return true;
+  const values = t.isPropertyAccessExpression(node.parent) && node.parent.name.text === 'values' &&
+    t.isCallExpression(node.parent.parent) ? node.parent.parent.arguments[0] : undefined;
+  return [target, values].some((row) => {
+    if (!row || !t.isObjectLiteralExpression(row)) return false;
+    const keys = row.properties.map((property) => property.name?.getText() ?? '');
+    return keys.includes('action') && keys.some((key) => /^(?:actor\w*|userId|user_id|subject)$/.test(key));
+  });
+}
+
+/** A table definition, an SQL statement or a query builder call on the table `name`. */
+function usesTable(name: string): Detector {
+  const table = String.raw`(?:["\x60]?\w+["\x60]?\.)?["\x60]?${name}\b`;
+  const statement = new RegExp(
+    String.raw`\b(?:(?:CREATE(?:\s+TEMP(?:ORARY)?)?\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|INSERT\s+INTO|DELETE\s+FROM)\s+${table}|UPDATE\s+${table}["\x60]?\s+SET\b|SELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+${table})`, 'i');
+  // A fragment that a query is put together from.
+  const clause = new RegExp(String.raw`^\s*(?:FROM|JOIN|INTO)\s+${table}`);
+  return nodes((node) => {
+    const t = getTs();
+    if (t.isCallExpression(node) && /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable|createTable|table|from|into|knex)$/.test(callee(node) ?? '') &&
+      resolveExprText(node.arguments[0]) === name) return true;
+    const text = t.isTemplateExpression(node) ? resolveExprText(node) : stringText(node);
+    return text !== undefined && (statement.test(text) || clause.test(text));
+  });
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
@@ -1192,10 +1275,11 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /^(?:Toast|Toaster|ToastProvider)$/i.test(node.name?.getText() ?? '')),
   'custom debounced search inputs': nodes((node) =>
     /search/i.test(surroundingFunction(node)) && callee(node) === 'setTimeout'),
-  'ad-hoc URLSearchParams search state': nodes((node) =>
-    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
-    getTs().isNewExpression(node) &&
-    callee(node) === 'URLSearchParams'),
+  'ad-hoc URLSearchParams search state': nodes((node) => {
+    if (!/\.[jt]sx$/.test(node.getSourceFile().fileName) || !getTs().isNewExpression(node) || callee(node) !== 'URLSearchParams') return false;
+    const around = surroundingFunction(node);
+    return WRITES_URL_RE.test(around) && (SEARCH_KEY_RE.test(around) || CURRENT_PARAMS_RE.test(around));
+  }),
   'custom activity feeds': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
     (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
@@ -1233,7 +1317,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /(?:parse|validate)(?:Body|Query|Request)/i.test(surroundingFunction(node)) &&
     /\.safeParse$/.test(callee(node) ?? '')),
   'custom idempotency_keys tables': strings(/\bidempotency_keys?\b/i),
-  'custom setInterval task loops': calls(/^setInterval$/),
+  'custom setInterval task loops': taskLoops,
   'ad-hoc in-memory job queues': nodes((node) =>
     getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
   'LIKE/ILIKE string concatenation': strings(/\b(?:I?LIKE)\s+['"%?$\d]/i),
@@ -1241,8 +1325,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom search-term tokenizers': nodes((node) =>
     /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
   'custom audit_logs inserts': strings(/\bINSERT\s+INTO\s+audit_logs?\b/i),
-  'ad-hoc mutation logging': nodes((node) =>
-    /audit/i.test(surroundingFunction(node)) && /\.insert$/.test(callee(node) ?? '')),
+  'ad-hoc mutation logging': nodes((node) => /audit/i.test(surroundingFunction(node)) && insertsAuditRows(node)),
   'hand-written cross-tenant audit queries': strings(/\bFROM\s+audit_logs?\b/i),
   'ad-hoc MCP tool naming and schema checks': nodes((node) =>
     getTs().isFunctionDeclaration(node) &&
@@ -1259,7 +1342,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'theme or language kept in the browser only': nodes((node) =>
     /(?:locale|language|lang|theme)/i.test(surroundingFunction(node)) &&
     /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
-  'custom API key tables': strings(/\bapi_keys\b/i),
+  'custom API key tables': usesTable('api_keys'),
   'custom Bearer key middleware': nodes((node) =>
     /(?:auth|bearer|apiKey)/i.test(surroundingFunction(node)) &&
     /^Bearer\s*$/.test(stringText(node) ?? '')),
@@ -1855,7 +1938,8 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
   if (!detector) return undefined;
   // `safe-fetch` protects a server, so a fetch in the browser is no own version.
   // A browser button that asks the server to revoke is no own revocation either.
-  const browser = text === 'raw fetch()' || text === 'own session revocation' ? browserFiles(context.scans, context.files) : new Set<string>();
+  // A timer in the browser is no job runner.
+  const browser = text === 'raw fetch()' || text === 'own session revocation' || text === 'custom setInterval task loops' ? browserFiles(context.scans, context.files) : new Set<string>();
   // One finding per file and text is enough to act on.
   const readers = ENV_READER_TEXTS.has(text) ? context.readers : new Set<string>();
   return own.filter(({ source }) => !browser.has(source.file) && !readers.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));

@@ -166,7 +166,7 @@ it('detects own work or marks not-applicable for ui-* group 1 (8 ids)', () => {
 
 it('detects own work or marks not-applicable for ui group 2, config, testing (8 ids)', () => {
   const cases: Array<[string, Record<string, string>]> = [
-    ['ui-search', { 'src/search.tsx': 'export function SearchBox() { const p = new URLSearchParams(); return <div data-q={p.toString()} />; }' }],
+    ['ui-search', { 'src/search.tsx': 'export function SearchBox({ router }: any) { const p = new URLSearchParams(); p.set("q", "x"); return <button onClick={() => router.push(`?${p}`)} />; }' }],
     ['ui-dialog', { 'src/dlg.tsx': 'export function del() { return window.confirm("ok?"); }' }],
     ['ui-activity-list', { 'src/act.tsx': 'export function ActivityFeed() { return <ul />; }' }],
     ['tailwind-preset', { 'tailwind.config.mjs': 'export default { theme: { colors: { brand: "#000" } } };' }],
@@ -194,7 +194,7 @@ it('detects own work or marks not-applicable for ops-* group (8 ids)', () => {
     ['openapi-spec', { 'public/openapi.json': '{"openapi":"3.1.0","paths":{}}' }],
     ['route-table', { 'src/server.ts': 'export function handle(url: URL) { if (url.pathname === "/x") return 1; return 0; }' }],
     ['idempotency', { 'src/idem.ts': 'export const tbl = "idempotency_keys";' }],
-    ['background-jobs', { 'src/jobs.ts': 'export function start() { setInterval(() => {}, 1000); }' }],
+    ['background-jobs', { 'src/jobs.ts': 'export function start(queue: any) { setInterval(() => queue.processNext(), 1000); }' }],
   ];
   for (const [id, files] of cases) {
     const entry = part(id);
