@@ -2,7 +2,9 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createDbClient,
+  FullTextError,
   fullTextMigrations,
+  MigrationError,
   runAdvisoryMigrations,
   searchFullText,
   type PgDbClient,
@@ -108,7 +110,7 @@ describe.skipIf(!testDbUrl)('fullTextMigrations replaces (PostgreSQL)', () => {
       CREATE TABLE upload_chunks (
         id TEXT PRIMARY KEY,
         content TEXT NOT NULL,
-        tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+        tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED
       );
       CREATE INDEX idx_upload_chunks_tsv ON upload_chunks USING GIN (tsv);
       INSERT INTO upload_chunks (id, content) VALUES ('c1', 'PostgreSQL generated tsvector migration');
@@ -241,7 +243,7 @@ describe.skipIf(!testDbUrl)('fullTextMigrations replaces (PostgreSQL)', () => {
       CREATE TABLE docs (
         id TEXT PRIMARY KEY,
         content TEXT NOT NULL,
-        tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+        tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED
       );
       CREATE INDEX idx_docs_tsv ON docs USING GIN (tsv);
     `);
@@ -356,5 +358,151 @@ describe.skipIf(!testDbUrl)('fullTextMigrations replaces (PostgreSQL)', () => {
 
     const otherIndexes = await listTableIndexes(client, schema.schemaName, 'other_tbl');
     expect(otherIndexes.map((i) => i.indexname)).toContain('idx_other_tbl_content');
+  });
+
+  it('refuses replaces.column when generation expression does not match options and leaves table and indexes unchanged', async () => {
+    await client.pool.query(`
+      CREATE TABLE articles (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        fts TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', title)) STORED
+      );
+      CREATE INDEX idx_articles_fts ON articles USING GIN (fts);
+    `);
+
+    let caught: unknown;
+    try {
+      await runAdvisoryMigrations(client, {
+        migrations: fullTextMigrations({
+          table: 'articles',
+          idColumn: 'id',
+          columns: ['title', 'body'],
+          language: 'english',
+          replaces: { column: 'fts', indexes: ['idx_articles_fts'] },
+        }),
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(MigrationError);
+    const cause = (caught as MigrationError).cause;
+    expect(cause).toBeInstanceOf(FullTextError);
+    const msg = (cause as FullTextError).message;
+    expect(msg).toContain('articles');
+    expect(msg).toContain('fts');
+    expect(msg).toContain("'simple'");
+    expect(msg).toContain("'english'");
+
+    const cols = await listTableColumns(client, schema.schemaName, 'articles');
+    expect(cols.map((c) => c.column_name)).toEqual(['id', 'title', 'body', 'fts']);
+    const indexes = await listTableIndexes(client, schema.schemaName, 'articles');
+    expect(indexes.map((i) => i.indexname)).toContain('idx_articles_fts');
+    expect(indexes.map((i) => i.indexname)).not.toContain('articles_search_tsv_idx');
+  });
+
+  it('refuses search_tsv when its generation expression does not match options and adopts when it matches', async () => {
+    await client.pool.query(`
+      CREATE TABLE mismatch_tsv (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        search_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', title)) STORED
+      );
+      CREATE TABLE match_tsv (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        search_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', coalesce(title, '') || ' ' || coalesce(body, ''))) STORED
+      );
+      INSERT INTO match_tsv (id, title, body) VALUES ('m1', 'Hello', 'World');
+    `);
+
+    let caught: unknown;
+    try {
+      await runAdvisoryMigrations(client, {
+        migrations: fullTextMigrations({
+          table: 'mismatch_tsv',
+          idColumn: 'id',
+          columns: ['title', 'body'],
+          language: 'english',
+          replaces: { column: 'search_tsv' },
+        }),
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(MigrationError);
+    const cause = (caught as MigrationError).cause;
+    expect(cause).toBeInstanceOf(FullTextError);
+    const msg = (cause as FullTextError).message;
+    expect(msg).toContain('mismatch_tsv');
+    expect(msg).toContain('search_tsv');
+    expect(msg).toContain("'simple'");
+    expect(msg).toContain("'english'");
+
+    await runAdvisoryMigrations(client, {
+      migrations: fullTextMigrations({
+        table: 'match_tsv',
+        idColumn: 'id',
+        columns: ['title', 'body'],
+        language: 'english',
+        replaces: { column: 'search_tsv' },
+      }),
+    });
+
+    const hits = await searchFullText(client, {
+      table: 'match_tsv',
+      query: 'world',
+      limit: 10,
+    });
+    expect(hits.map((h) => h.id)).toEqual(['m1']);
+  });
+
+  it('refuses replaces.indexes for unique, primary, or constraint-backing indexes before anything is changed', async () => {
+    await client.pool.query(`
+      CREATE TABLE guarded_items (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL,
+        code TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED,
+        CONSTRAINT uq_guarded_items_code UNIQUE (code)
+      );
+      CREATE UNIQUE INDEX idx_guarded_items_slug_uniq ON guarded_items (slug);
+      CREATE INDEX idx_guarded_items_tsv ON guarded_items USING GIN (tsv);
+    `);
+
+    for (const badIdx of ['idx_guarded_items_slug_uniq', 'guarded_items_pkey', 'uq_guarded_items_code']) {
+      let caught: unknown;
+      try {
+        await runAdvisoryMigrations(client, {
+          migrations: fullTextMigrations({
+            table: 'guarded_items',
+            idColumn: 'id',
+            columns: ['content'],
+            replaces: {
+              column: 'tsv',
+              indexes: ['idx_guarded_items_tsv', badIdx],
+            },
+          }),
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(MigrationError);
+      expect((caught as MigrationError).cause).toBeInstanceOf(FullTextError);
+
+      const cols = await listTableColumns(client, schema.schemaName, 'guarded_items');
+      expect(cols.map((c) => c.column_name)).toEqual(['id', 'slug', 'code', 'content', 'tsv']);
+      const indexes = await listTableIndexes(client, schema.schemaName, 'guarded_items');
+      const indexNames = indexes.map((i) => i.indexname);
+      expect(indexNames).toContain('idx_guarded_items_tsv');
+      expect(indexNames).toContain(badIdx);
+      expect(indexNames).not.toContain('guarded_items_search_tsv_idx');
+    }
   });
 });
