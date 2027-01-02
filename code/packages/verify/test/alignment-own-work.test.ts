@@ -39,6 +39,29 @@ describe('URL search state', () => {
       'src/history.jsx': 'export function apply(term) { const p = new URLSearchParams({ search: term }); window.history.replaceState(null, "", `?${p}`); }',
     })).toEqual(['src/current.tsx', 'src/history.jsx', 'src/literal.tsx']);
   });
+
+  const component = (body: string) => `export function Pager({ router, searchParams }: any) { ${body} return null; }`;
+  const current = 'const params = new URLSearchParams(searchParams.toString());';
+  const select = (body: string) => component(`const handleSelect = useCallback((slug: string, key: string, v: string) => { ${current} ${body} router.push(\`?\${params}\`); }, [searchParams]);`);
+
+  it('is not a change to fixed, non-search parameters of the current URL', () => {
+    expect(found(rule, {
+      'src/reset.tsx': component(`useEffect(() => { ${current} params.delete('page'); router.replace(\`?\${params}\`); }, [searchParams]);`),
+      'src/select.tsx': component("const handleSelect = useCallback((slug: string) => { const params = new URLSearchParams(searchParams?.toString() ?? ''); params.set('page', slug); router.push(`?${params}`); }, [searchParams]);"),
+      'src/other-collections.tsx': select("const seen = new Map(); seen.set(key, v); params.append('tab', slug);"),
+    })).toEqual([]);
+  });
+
+  it('is a change to the current URL with a search key, a variable key or no fixed key', () => {
+    expect(found(rule, {
+      'src/delete-search.tsx': select("params.delete('q');"),
+      'src/mixed.tsx': select("params.set('page', slug); params.set('q', v);"),
+      'src/variable.tsx': select('params.set(key, v);'),
+      'src/fixed-and-variable.tsx': select("params.delete('page'); params.set(key, v);"),
+      'src/read-search.tsx': select("params.set('page', params.get('q') ?? slug);"),
+      'src/untouched.tsx': select(''),
+    })).toEqual(['src/delete-search.tsx', 'src/fixed-and-variable.tsx', 'src/mixed.tsx', 'src/read-search.tsx', 'src/untouched.tsx', 'src/variable.tsx']);
+  });
 });
 
 describe('setInterval task loop', () => {
