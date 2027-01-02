@@ -53,6 +53,7 @@ export {
   type DefinedTable,
   type DualColumn,
   type DualColumns,
+  type DualTableExtras,
 } from './defineTable.js';
 
 export {
