@@ -695,3 +695,27 @@ describe('saved settings in a file or on a volume', () => {
     })).toEqual(['src/held.ts', 'src/other.ts', 'src/own.ts', 'src/read.ts', 'src/write.ts']);
   });
 });
+
+describe('file upload stores', () => {
+  const rule = 'fs/promises file upload stores';
+
+  it('is not a file that a service writes for git', () => {
+    expect(found(rule, {
+      'src/archive.ts': "export async function archive(repo: string) { const tmp = await fs.mkdtemp(p); const git = (...a: string[]) => exec('git', ['-C', repo, ...a]); const patch = await git('diff'); const file = path.join(tmp, 'x.patch'); await fs.writeFile(file, patch); }",
+      'src/commit.ts': "export async function commitPageToGit(input: any) { await fs.writeFile(fullPath, text, 'utf8'); await runGit(dir, ['add', rel]); }",
+      'src/exec-file.ts': "export async function saveFile(dir: string) { await fs.writeFile(join(dir, 'a'), 'a'); await execFile('git', ['-C', dir, 'add', 'a']); }",
+      'src/spawn.ts': "export async function saveFile(dir: string) { await writeFile(join(dir, 'a'), 'a'); childProcess.spawn('git', ['add', 'a'], { cwd: dir }); }",
+      'src/outer.ts': "export async function publish(dir: string, pages: string[]) { await Promise.all(pages.map(async function writeBlob(page) { await fs.writeFile(join(dir, page), page); })); await runGit(dir, ['add', '.']); }",
+    })).toEqual([]);
+  });
+
+  it('is an upload that no function around it puts into git', () => {
+    expect(found(rule, {
+      'src/upload.ts': "export async function handleUpload(req: Request) { const body = await req.arrayBuffer(); await fs.writeFile(target, Buffer.from(body)); }",
+      'src/name.ts': "export async function uploadToGit(data: Buffer) { await fs.writeFile(target, data); }",
+      'src/comment.ts': "export async function handleUpload(data: Buffer) { // git('add') or exec('git') could follow\n await fs.writeFile(target, data); }",
+      'src/other-command.ts': "export async function handleUpload(data: Buffer) { await fs.writeFile(target, data); await execFile('convert', ['git']); }",
+      'src/sibling.ts': "export async function handleUpload(data: Buffer) { await fs.writeFile(target, data); }\nexport async function sync(dir: string) { await runGit(dir, ['pull']); }",
+    })).toEqual(['src/comment.ts', 'src/name.ts', 'src/other-command.ts', 'src/sibling.ts', 'src/upload.ts']);
+  });
+});
