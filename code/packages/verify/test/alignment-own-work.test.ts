@@ -356,3 +356,56 @@ describe('pg or SQLite error message in a response', () => {
     })).toEqual(['src/pg-message.ts', 'src/sqlite-message.ts']);
   });
 });
+
+describe('custom debounced search inputs', () => {
+  const rule = 'custom debounced search inputs';
+
+  it('does not report a zero-delay deferred load or non-search timer in a search view', () => {
+    expect(found(rule, {
+      'src/deferred-load.tsx': 'export function SearchView({ load }: { load: () => Promise<void> }) { useEffect(() => { const timer = setTimeout(() => void load(), 0); return () => clearTimeout(timer); }, [load]); return <div />; }',
+      'src/non-search-timer.tsx': 'export function SearchPage() { const [ready, setReady] = useState(false); useEffect(() => { const t = setTimeout(() => setReady(true), 200); return () => clearTimeout(t); }, []); return <div>{ready}</div>; }',
+    })).toEqual([]);
+  });
+
+  it('reports a delayed action driven by a search input value', () => {
+    expect(found(rule, {
+      'src/search-debounce.tsx': 'export function SearchInput({ onSearch }: { onSearch: (q: string) => void }) { const [query, setQuery] = useState(""); useEffect(() => { const t = setTimeout(() => onSearch(query), 300); return () => clearTimeout(t); }, [query, onSearch]); return <input value={query} onChange={(e) => setQuery(e.target.value)} />; }',
+    })).toEqual(['src/search-debounce.tsx']);
+  });
+});
+
+describe('custom scope checks', () => {
+  const rule = 'custom scope checks';
+
+  it('does not report UI scope selection or schema column checks', () => {
+    expect(found(rule, {
+      'src/scope-picker.tsx': 'export function McpScopePicker({ selectedScopes, scopes }: any) { return <div>{scopes.map((s: any) => <span key={s.scopeKey} className={selectedScopes.includes(s.scopeKey) ? "primary" : "secondary"}>{s.scopeKey}</span>)}</div>; }',
+      'src/migrate-tools.ts': 'export function ensureMcpToolColumns(db: any, cols: Set<string>) { if (cols.has("scopes_schema_json")) return; db.exec("ALTER TABLE mcp_tools ADD COLUMN scopes_schema_json TEXT"); }',
+    })).toEqual([]);
+  });
+
+  it('reports a check that grants or refuses a request by a right of the caller', () => {
+    expect(found(rule, {
+      'src/mcp-auth.ts': 'export function handleMcpTool(caller: { scopes: string[] }) { if (!caller.scopes.includes("mcp:tools:run")) return Response.json({ error: "Forbidden" }, { status: 403 }); return Response.json({ ok: true }); }',
+    })).toEqual(['src/mcp-auth.ts']);
+  });
+});
+
+describe('ad-hoc group-to-role mapping', () => {
+  const rule = 'ad-hoc group-to-role mapping';
+
+  it('does not report core mapRoles, passing groups through, UI state, or grouping graph nodes', () => {
+    expect(found(rule, {
+      'src/core-map.ts': 'import { mapRoles } from "@agent-fabric/core/auth"; export function resolveRoles(identity: { groups?: string[] }, mapping: Record<string, string>) { const roles = mapRoles(identity.groups ?? [], mapping, "viewer"); return roles; }',
+      'src/pass-groups.ts': 'export function mapSessionUser(identity: { sub: string; groups: string[] }) { return { id: identity.sub, groups: identity.groups, role: "viewer" }; }',
+      'src/role-form.tsx': 'export function RoleMappingForm() { const [groups, setGroups] = useState("builders"); return <input value={groups} onChange={(e) => setGroups(e.target.value)} />; }',
+      'src/graph-groups.ts': 'export function groupGraphNodes(nodes: any[], role: string) { const groups = new Map<string, any[]>(); for (const n of nodes) { const list = groups.get(role) ?? []; list.push(n); groups.set(role, list); } return groups; }',
+    })).toEqual([]);
+  });
+
+  it('reports code that turns identity-provider groups into a role itself', () => {
+    expect(found(rule, {
+      'src/custom-map.ts': 'export function mapGroupsToRole(identity: { groups: string[] }, roleMapping: Record<string, string>) { for (const group of identity.groups) { const role = roleMapping[group]; if (role) return role; } return "viewer"; }',
+    })).toEqual(['src/custom-map.ts']);
+  });
+});
