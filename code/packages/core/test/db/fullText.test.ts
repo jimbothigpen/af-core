@@ -79,6 +79,24 @@ describe('fullTextMigrations & searchFullText validation', () => {
         language: 'english; DROP TABLE users',
       }),
     ).toThrow(/language/i);
+
+    expect(() =>
+      fullTextMigrations({
+        table: 'articles',
+        idColumn: 'id',
+        columns: ['title'],
+        replaces: { column: 'bad col' },
+      }),
+    ).toThrow(/column/i);
+
+    expect(() =>
+      fullTextMigrations({
+        table: 'articles',
+        idColumn: 'id',
+        columns: ['title'],
+        replaces: { indexes: ['idx; DROP TABLE users'] },
+      }),
+    ).toThrow(/index/i);
   });
 
   it('rejects non-positive or non-integer limits and returns [] for empty queries', async () => {
