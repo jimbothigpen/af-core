@@ -370,4 +370,18 @@ describe.skipIf(!testDbUrl)('checkDeclaredTable (PostgreSQL)', () => {
     expect((await checkDeclaredTable(client, t)).differences).toEqual([]);
   });
 
+
+  it('accepts an empty-array default and reports a filled one', async () => {
+    await client.pool.query(`CREATE TABLE arr (a text[] NOT NULL DEFAULT '{}', b text[] NOT NULL DEFAULT '{x}')`);
+    const list = (name: string) =>
+      col.per({
+        pg: () => pgText(name).array(),
+        sqlite: () => col.json<string[]>(name).buildSqlite(),
+      }).notNull().default([]);
+    const t = defineTable('arr', { a: list('a'), b: list('b') });
+    const { differences } = await checkDeclaredTable(client, t);
+    expect(differences).toHaveLength(1);
+    expect(differences[0]).toContain('column "b"');
+  });
+
 });

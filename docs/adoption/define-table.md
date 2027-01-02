@@ -242,8 +242,6 @@ try {
 
 **Report every difference between the declaration and the live table to the maintainers. Do not alter the table to hide it.** A difference can be there although `compareTables` returns `[]`: the hand-written files and the migrations were already apart.
 
-One known case: on PostgreSQL an array column with an empty-array default (such as `tags` in the `col.per` example) is reported as `column "tags" has default "{}", expected []`, also where the table is right. Report it like any other difference.
-
 ### 4. Delete the hand-written files
 
 Only after steps 2 and 3: point the imports at the declaration (`.pg`, `.sqlite`), move anything else the old files hold (for example drizzle `relations`), and delete the files and the comparison test that imports them.

@@ -42,7 +42,7 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 The published package carries the adoption and upgrade guides of its own version in `node_modules/@agent-fabric/core/docs/adoption/`. Start with the `upgrade-*.md` files when you raise the version.
 
-To replace a hand-written pair of PostgreSQL and SQLite drizzle tables with one `defineTable` declaration, see [Declare a table once](../../../docs/adoption/define-table.md).
+To replace a hand-written pair of PostgreSQL and SQLite drizzle tables with one `defineTable` declaration, see `docs/adoption/define-table.md`.
 
 ## Subpath Exports
 

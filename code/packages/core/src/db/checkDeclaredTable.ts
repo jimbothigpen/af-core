@@ -134,6 +134,8 @@ function parsePgDefault(raw: string | null, normalizedType: string): DefaultSpec
   const strMatch = /^('(?:[^']|'')*')(?:::[a-zA-Z0-9_.\s[\]"]+)*$/.exec(trimmed);
   if (strMatch) {
     const unquoted = unquoteSqlString(strMatch[1]!);
+    // The empty array. Other array literals stay as text.
+    if (normalizedType.endsWith('[]') && unquoted === '{}') return { kind: 'literal', value: [] };
     if (normalizedType === 'jsonb' || normalizedType === 'json') {
       try {
         return { kind: 'literal', value: JSON.parse(unquoted) };
