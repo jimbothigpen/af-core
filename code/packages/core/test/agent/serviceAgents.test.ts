@@ -38,6 +38,8 @@ interface ModelRequest {
   model: string;
   messages: Array<{ role: string; content?: unknown }>;
   tools?: Array<{ function: { name: string } }>;
+  reasoning_effort?: unknown;
+  chat_template_kwargs?: unknown;
 }
 
 interface RerankRequestBody {
@@ -1348,6 +1350,38 @@ describe('createServiceAgents', () => {
       // @ts-expect-error getSlot and resolveReranker are required
       const modelRoles: ServiceAgentsOptions['modelRoles'] = { resolveRole: () => undefined };
       expect(() => createServiceAgents(options({ modelRoles }))).toThrow(TypeError);
+    });
+
+    it('forwards thinkingLevel to the built model and leaves unset requests unchanged', async () => {
+      const unset = createServiceAgents(options());
+      await events(await unset.assistant(send('/api/assistant/chat', 'user', { input: 'hello' })));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).not.toHaveProperty('reasoning_effort');
+      expect(requests[0]).not.toHaveProperty('chat_template_kwargs');
+
+      requests.length = 0;
+      const medium = createServiceAgents(options({ thinkingLevel: 'medium' }));
+      await events(await medium.assistant(send('/api/assistant/chat', 'user', { input: 'hello' })));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.reasoning_effort).toBe('medium');
+      expect(requests[0]).not.toHaveProperty('chat_template_kwargs');
+
+      requests.length = 0;
+      const off = createServiceAgents(options({ thinkingLevel: 'off' }));
+      await events(await off.assistant(send('/api/assistant/chat', 'user', { input: 'hello' })));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.reasoning_effort).toBe('none');
+      expect(requests[0]!.chat_template_kwargs).toEqual({ enable_thinking: false });
+    });
+
+    it('throws TypeError for an invalid thinkingLevel', () => {
+      expect(() => createServiceAgents(options({ thinkingLevel: 'extreme' as never }))).toThrow(TypeError);
+    });
+
+    it('throws TypeError naming ModelRegistry and getThinkingLevel when thinkingLevel is passed with modelRoles', () => {
+      expect(() =>
+        createServiceAgents(options({ thinkingLevel: 'low', modelRoles: guideModelRoles() })),
+      ).toThrow(/ModelRegistry[\s\S]*getThinkingLevel|getThinkingLevel[\s\S]*ModelRegistry/);
     });
   });
 });
