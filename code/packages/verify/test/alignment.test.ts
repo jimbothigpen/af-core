@@ -1689,6 +1689,47 @@ describe('the Assistant with saved MCP servers', () => {
 
 const shipped = (id: string): CatalogueEntry => catalogue.find((item) => item.id === id)!;
 
+describe('mcp-contract: createMcpHandler counts as use', () => {
+  const contract = shipped('mcp-contract');
+  const run = (files: Record<string, string>): AlignmentReport => checkAlignment(service(files), [contract]);
+  const from = `import { createMcpHandler } from '@agent-fabric/core/mcp';\n`;
+
+  it.each([
+    ['a direct call with no entry', `${from}createMcpHandler({ name: 'x', tools: [] });`],
+    ['an aliased import', `import { createMcpHandler as makeMcp } from '@agent-fabric/core/mcp';\nmakeMcp({ name: 'x', tools: [] });`],
+    ['a namespace import', `import * as mcp from '@agent-fabric/core/mcp';\nmcp.createMcpHandler({ name: 'x', tools: [] });`],
+    ['a dynamic import', `const { createMcpHandler: makeMcp } = await import('@agent-fabric/core/mcp');\nmakeMcp({ name: 'x', tools: [] });`],
+    ['lint enabled explicitly', `${from}createMcpHandler({ name: 'x', tools: [], lint: true });`],
+    ['lint set to options', `${from}createMcpHandler({ name: 'x', tools: [], lint: { ignore: ['description'] } });`],
+  ])('is used with %s', (_label, source) => {
+    const report = run({ 'src/mcp.ts': source });
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'mcp-contract')).toBe('used');
+    expect(report.entries[0]!.used).toEqual([expect.stringMatching(/^src\/mcp\.ts:\d+$/)]);
+  });
+
+  it.each([
+    ['lint: false inline', `${from}createMcpHandler({ name: 'x', tools: [], lint: false });`],
+    ['lint: false held in a constant', `${from}const options = { name: 'x', tools: [], lint: false };\ncreateMcpHandler(options);`],
+    ['an import only', `${from}export const makeMcp = createMcpHandler;`],
+    ['another createMcpHandler', `import { createMcpHandler } from '@modelcontextprotocol/server';\ncreateMcpHandler({ name: 'x', tools: [] });`],
+    ['the lazy gateway, which does not lint tools', `import { createLazyMcpGatewayHandler } from '@agent-fabric/core/mcp';\ncreateLazyMcpGatewayHandler({ name: 'x' } as never);`],
+  ])('is not used with %s', (_label, source) => {
+    const report = run({ 'src/mcp.ts': source });
+    expect(report.errors).toEqual([]);
+    expect(state(report, 'mcp-contract')).toBe('not-applicable');
+  });
+
+  it('still reports an own MCP tool naming or schema check', () => {
+    const report = run({
+      'src/mcp.ts': `${from}createMcpHandler({ name: 'x', tools: [] });\nexport function validateMcpTool(name: string) { return name.length > 0; }`,
+    });
+    expect(state(report, 'mcp-contract')).toBe('own');
+    expect(report.entries[0]!.used).toEqual(['src/mcp.ts:2']);
+    expect(report.errors.join('\n')).toContain('src/mcp.ts');
+  });
+});
+
 describe('db-pagination: core list routes count as use', () => {
   const pagination = shipped('db-pagination');
   const run = (source: string): AlignmentReport => checkAlignment(service({ 'src/routes.ts': source }), [pagination]);
