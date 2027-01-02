@@ -47,6 +47,13 @@ export {
 } from './tableShape.js';
 export { MigrationValueError, type MigrationMisfit, type MigrationMisfitRow } from './normalize.js';
 export { mcpServersMigrations } from './mcpServers.js';
+export {
+  col,
+  defineTable,
+  type DefinedTable,
+  type DualColumn,
+  type DualColumns,
+} from './defineTable.js';
 
 export {
   afAgentDecisions as afAgentDecisionsPg,
