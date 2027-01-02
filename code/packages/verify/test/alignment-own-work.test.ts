@@ -254,6 +254,55 @@ describe('db-text-filter', () => {
       'src/lower-col.ts',
     ]);
   });
+
+  it('does not report a pattern that is a constant written in the SQL', () => {
+    const files = {
+      'src/migrations/keys.ts': 'export const q = "SELECT id, scopes FROM api_keys WHERE scopes LIKE \'%old:%\' AND json_valid(scopes)";',
+      'src/tagged.ts': 'export const q = (sql: any) => sql`SELECT id FROM api_keys WHERE scopes LIKE \'%old:%\'`;',
+      'src/template.ts': 'export const q = (table: string) => `SELECT id FROM ${table} WHERE scopes ILIKE \'it\'\'s%\'`;',
+      'src/concat.ts': 'export const q = (table: string) => "SELECT id FROM " + table + " WHERE scopes LIKE \'%old:%\'";',
+      'src/lower.ts': 'export const q = "SELECT id FROM t WHERE lower(name) LIKE \'%old%\' OR lower(name) LIKE lower(\'Old%\')";',
+    };
+    expect(found(concatRule, files)).toEqual([]);
+    expect(found(lowerRule, files)).toEqual([]);
+  });
+
+  it('reports a pattern put together with a value', () => {
+    const files = {
+      'src/bound.ts': 'export const q = "SELECT * FROM t WHERE lower(name) LIKE \'%\' || ? || \'%\'";',
+      'src/template.ts': 'export const q = (term: string) => `SELECT * FROM t WHERE lower(name) LIKE \'%${term}%\'`;',
+      'src/tagged.ts': 'export const q = (sql: any, term: string) => sql`SELECT * FROM t WHERE lower(name) LIKE \'%${term}%\'`;',
+      'src/concat.ts': 'export const q = (term: string) => "SELECT * FROM t WHERE lower(name) LIKE \'%" + term + "%\'";',
+      'src/escaped.ts': 'export const q = (term: string) => `SELECT * FROM t WHERE lower(name) LIKE \'it\'\'${term}\'`;',
+      'src/mixed.ts': 'export const q = "SELECT * FROM t WHERE lower(kind) LIKE \'a%\' AND lower(name) LIKE $1";',
+    };
+    const all = ['src/bound.ts', 'src/concat.ts', 'src/escaped.ts', 'src/mixed.ts', 'src/tagged.ts', 'src/template.ts'];
+    expect(found(concatRule, files)).toEqual(all);
+    expect(found(lowerRule, files)).toEqual(all);
+  });
+});
+
+describe('hand-written audit queries', () => {
+  const rule = 'hand-written cross-tenant audit queries';
+  const read = 'export const q = "SELECT id FROM audit_logs";';
+
+  it('is not a migration that reads rows to convert them', () => {
+    expect(found(rule, {
+      'src/migrations/0002_audit.ts': read,
+      'migrations/convert.js': 'export const q = "SELECT rowid, details FROM audit_logs WHERE id IS NULL";',
+      'src/db/migrate.ts': read,
+      'migrate.ts': read,
+    })).toEqual([]);
+  });
+
+  it('is a query in a route or a library', () => {
+    expect(found(rule, {
+      'src/app/api/audit/route.ts': read,
+      'src/lib/audit.ts': read,
+      'src/lib/migrations.ts': read,
+      'src/lib/usermigrate.ts': read,
+    })).toEqual(['src/app/api/audit/route.ts', 'src/lib/audit.ts', 'src/lib/migrations.ts', 'src/lib/usermigrate.ts']);
+  });
 });
 
 describe('own Redis client', () => {
@@ -290,6 +339,26 @@ describe('own role fallback and gateway resolver', () => {
       'src/webhook-endpoint.ts': 'export const getWebhookEndpoint = (id: string) => `/api/webhooks/${id}`;',
       'src/api-endpoint.ts': 'export class ApiClient { resolvePath(path: string) { return new URL(path, "https://api.example.com").toString(); } }',
     })).toEqual([]);
+  });
+
+  it('does not flag a function that only builds the context for the core runner', () => {
+    const imports = 'import { ModelSlotRunner, type ModelSlotRunnerContext } from "@agent-fabric/models";\n';
+    const body = '{ return { getRoleSlot, resolveEndpoint, fetchImpl, circuitBreaker }; }';
+    expect(found(roleRule, {
+      'src/declared.ts': `${imports}export function slotRunnerContext(): ModelSlotRunnerContext ${body}\nexport const runner = new ModelSlotRunner(slotRunnerContext());`,
+      'src/arrow.ts': `${imports}export const roleRunnerContext = (): ModelSlotRunnerContext => ({ getRoleSlot, resolveEndpoint, fetchImpl, circuitBreaker });`,
+      'src/satisfies.ts': `${imports}export function slotRunnerContext() { return { getRoleSlot, resolveEndpoint: resolve, circuitBreaker } satisfies ModelSlotRunnerContext; }`,
+    })).toEqual([]);
+  });
+
+  it('flags an own runner that takes or returns such a context', () => {
+    const imports = 'import type { ModelSlotRunnerContext } from "@agent-fabric/models";\n';
+    expect(found(roleRule, {
+      'src/loop.ts': `${imports}export function slotRunnerContext(targets: any[]): ModelSlotRunnerContext { for (const model of targets) { try { probe(model); } catch {} } return { getRoleSlot, resolveEndpoint }; }`,
+      'src/wrapped.ts': `${imports}export function slotRunnerContext(): ModelSlotRunnerContext { return { getRoleSlot, resolveEndpoint, fetchImpl: async (url, init) => { try { return await fetch(url, init); } catch { return fetch(fallbackEndpoint, init); } } }; }`,
+      'src/local.ts': 'interface ModelSlotRunnerContext { circuitBreaker: unknown }\nexport function slotRunnerContext(): ModelSlotRunnerContext { return { getRoleSlot, resolveEndpoint, circuitBreaker }; }',
+      'src/runs.ts': `${imports}export function runRoleSlot(context: ModelSlotRunnerContext, targets: any[]) { for (const model of targets) { try { return context.resolveEndpoint(model, 1); } catch {} } }`,
+    })).toEqual(['src/local.ts', 'src/loop.ts', 'src/runs.ts', 'src/wrapped.ts']);
   });
 
   it('flags arrow functions and methods implementing role fallback or gateway resolution', () => {
