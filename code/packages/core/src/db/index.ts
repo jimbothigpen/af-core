@@ -231,3 +231,9 @@ export {
 } from './normalizeColumns.js';
 
 export { redactDbError, sanitizeDbError, type SanitizedDbError } from './errors.js';
+
+export {
+  checkDeclaredTable,
+  type DeclaredTable,
+  type DeclaredTableCheckResult,
+} from './checkDeclaredTable.js';
