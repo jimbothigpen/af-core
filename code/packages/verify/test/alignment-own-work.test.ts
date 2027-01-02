@@ -322,6 +322,64 @@ describe('own PII redactor', () => {
       'src/replace-all-other.ts': 'export function redactText(s: string) { return s.replaceAll(/\\b\\d{3}-\\d{2}-\\d{4}\\b/g, "<REDACTED>"); }',
     })).toEqual(['src/other-placeholder.ts', 'src/replace-all-other.ts', 'src/replace-all.ts']);
   });
+
+  it('does not flag secret, credential, or path redaction', () => {
+    expect(found(rule, {
+      'src/error-sanitizer.ts': [
+        'export function redactError(text: string): string {',
+        '  return text',
+        '    .replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")',
+        '    .replace(/\\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\\b/g, "[redacted]")',
+        '    .replace(/(https?:\\/\\/)[^/\\s:@]+:[^/\\s@]+@/gi, "$1[redacted]@")',
+        '    .replace(/(?:\\/[A-Za-z0-9._-]+){2,}/g, "[redacted]");',
+        '}',
+      ].join('\n'),
+      'src/known-keys.ts': [
+        'import { redactText } from "@agent-fabric/core";',
+        'const REDACTED = "[REDACTED]";',
+        'export function redactApiKeys(text: string, known: string[]) {',
+        '  const stripped = known.reduce((out, value) => out.split(value).join(REDACTED), text);',
+        '  return redactText(stripped);',
+        '}',
+      ].join('\n'),
+      'src/replace-all-key.ts': 'export function redactKey(text: string, key: string) { return text.replaceAll(key, "[REDACTED]"); }',
+      'src/replace-all-secret.ts': [
+        'const REDACTED = "[REDACTED]";',
+        'export function scrubSecrets(text: string, secrets: string[]) {',
+        '  for (const secret of secrets) text = text.replaceAll(secret, REDACTED);',
+        '  return text;',
+        '}',
+      ].join('\n'),
+    })).toEqual([]);
+  });
+
+  it('flags own e-mail and phone redactors with replace and replaceAll', () => {
+    expect(found(rule, {
+      'src/email-replace.ts': 'export const redactEmail = (s: string) => s.replace(/\\S+@\\S+\\.\\S+/g, "<EMAIL>");',
+      'src/email-replace-all.ts': 'export const scrubEmail = (s: string) => s.replaceAll(/\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b/gi, "***");',
+      'src/phone-replace.ts': 'export function redactPhone(s: string) { return s.replace(/\\b\\d{3}[-.\\s]?\\d{3}[-.\\s]?\\d{4}\\b/g, "[PHONE]"); }',
+      'src/phone-replace-all.ts': 'export function scrubPhone(s: string) { return s.replaceAll(/\\(?\\d{3}\\)?[-.\\s]?\\d{3}[-.\\s]?\\d{4}/g, "***"); }',
+    })).toEqual([
+      'src/email-replace-all.ts',
+      'src/email-replace.ts',
+      'src/phone-replace-all.ts',
+      'src/phone-replace.ts',
+    ]);
+  });
+
+  it('flags card number, IP address, person name, and postal address redactors', () => {
+    expect(found(rule, {
+      'src/card.ts': 'export const redactPii = (s: string) => s.replace(/\\b(?:\\d{4}[-\\s]?){3}\\d{4}\\b/g, "***");',
+      'src/ip.ts': 'export const scrubPii = (s: string) => s.replaceAll(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, "<IP>");',
+      'src/name.ts': 'export const redactPersonName = (s: string, fullName: string) => s.replaceAll(fullName, "[REDACTED]");',
+      'src/address.ts': 'export const scrubAddress = (s: string, postalAddress: string) => s.replace(postalAddress, "[ADDRESS]");',
+    })).toEqual([
+      'src/address.ts',
+      'src/card.ts',
+      'src/ip.ts',
+      'src/name.ts',
+    ]);
+  });
 });
 
 describe('custom Bearer key middleware', () => {

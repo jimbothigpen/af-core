@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports custom PII redactors only when replacing personal data patterns or labels, not secrets, credentials, or file paths.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports pathname matching only for incoming request path dispatch, bootstrap config file I/O only for bootstrap or saved-settings files, and `tsvector` only in SQL or schema definitions.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports debounced search inputs only for non-zero delayed actions driven by a search input, custom scope checks only when granting or refusing a request by a caller's right, and ad-hoc group-to-role mapping only when code turns identity-provider groups into a role itself.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports `LIKE`/`ILIKE` only inside SQL, custom `Bearer` middleware only when reading an incoming `Authorization` header, and `db-errors` only when a pg or SQLite error's `message` or `detail` goes into a response.
