@@ -355,4 +355,15 @@ describe('checkDeclaredTable (SQLite)', () => {
     ).toEqual(beforeMaster);
     expect(client.sqlite.prepare(`SELECT * FROM ro_tbl`).all()).toEqual(beforeRows);
   });
+
+  it('sees a named check written on a column', async () => {
+    client.sqlite.exec('CREATE TABLE col_chk (n integer NOT NULL CONSTRAINT col_chk_n CHECK (n > 0))');
+    const t = defineTable(
+      'col_chk',
+      { n: col.integer('n').notNull() },
+      { checks: [{ name: 'col_chk_n', sql: (c) => sql`${c.n} > 0` }] },
+    );
+    expect((await checkDeclaredTable(client, t)).differences).toEqual([]);
+  });
+
 });

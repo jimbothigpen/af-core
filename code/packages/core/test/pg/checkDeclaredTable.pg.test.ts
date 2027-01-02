@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { customType, text as pgText } from 'drizzle-orm/pg-core';
+import { customType, serial, text as pgText } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   checkDeclaredTable,
@@ -358,4 +358,16 @@ describe.skipIf(!testDbUrl)('checkDeclaredTable (PostgreSQL)', () => {
     const rows = await client.pool.query(`SELECT id, body FROM ro_tbl`);
     expect(rows.rows).toEqual([{ id: '1', body: 'hello' }]);
   });
+
+  it('accepts the sequence default of a serial column', async () => {
+    await client.pool.query('CREATE TABLE seqs (id serial PRIMARY KEY)');
+    const t = defineTable('seqs', {
+      id: col.per({
+        pg: () => serial('id'),
+        sqlite: () => col.integer('id').buildSqlite(),
+      }).primaryKey(),
+    });
+    expect((await checkDeclaredTable(client, t)).differences).toEqual([]);
+  });
+
 });

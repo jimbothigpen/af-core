@@ -246,7 +246,10 @@ function buildDeclaredSnapshot(
         name: col.name,
         type: normalizePgTypeName(col.getSQLType()),
         notNull: col.notNull,
-        defaultSpec: declaredDefaultSpec(col.default),
+        // A serial column's sequence default is part of its type.
+        defaultSpec: /serial/i.test(col.getSQLType())
+          ? { kind: 'expr' }
+          : declaredDefaultSpec(col.default),
       });
       if (col.primary) pkCols.push(col.name);
       if (col.isUnique && col.uniqueName) {
@@ -659,7 +662,7 @@ async function readPgSnapshot(
 
 function extractSqliteCheckNames(createSql: string): Set<string> {
   const names = new Set<string>();
-  const re = /(?:^|[(,])\s*CONSTRAINT\s+(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$]*))\s+CHECK\b/gi;
+  const re = /\bCONSTRAINT\s+(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$]*))\s+CHECK\b/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(createSql)) !== null) {
     const name = match[1] ?? match[2] ?? match[3] ?? match[4];
@@ -771,7 +774,9 @@ function readSqliteSnapshot(client: SqliteDbClient, table: string): TableSnapsho
  *
  * Expression text of check constraints, partial index `WHERE` predicates, and
  * non-literal SQL defaults cannot be compared reliably across dialects or
- * database formatting, so only their presence is compared. Runtime-only
+ * database formatting, so only their presence is compared. Index sort order,
+ * method and operator class are not compared, and on SQLite only named check
+ * constraints are seen. Runtime-only
  * `$defaultFn` and `$onUpdateFn` hooks do not exist in the database and are
  * ignored.
  */
