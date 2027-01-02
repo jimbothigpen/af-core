@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeAfKeys, fakeOidcProvider, temporaryDb } from '@agent-fabric/core/testing';
 import { createAfKeysClient, createOidcClient } from '../src/auth/index.js';
 import { createDbClient } from '../src/db/index.js';
@@ -230,6 +231,24 @@ await db.cleanup();`;
       expect(temporary.dataDir).toBeUndefined();
     } finally {
       await temporary.cleanup();
+    }
+  });
+
+  it('rejects file options that cannot apply', async () => {
+    await expect(temporaryDb('sqlite', { dataDir: true })).rejects.toThrow('requires file');
+    await expect(temporaryDb('postgres', { file: true })).rejects.toThrow('sqlite');
+  });
+
+  it('removes the temporary directory when a migration fails', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'af-testing-'));
+    vi.stubEnv('TMPDIR', parent);
+    try {
+      const failing = { id: 'failing', sqlite: ['NOT SQL'], pg: ['NOT SQL'] };
+      await expect(temporaryDb('sqlite', { file: true, migrations: [failing] })).rejects.toThrow();
+      expect(readdirSync(parent)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 });
