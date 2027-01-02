@@ -42,6 +42,8 @@ Requires Node.js `>=22.18.0`. React 18 or 19 (`react`, `react-dom`) is an option
 
 The published package carries the adoption and upgrade guides of its own version in `node_modules/@agent-fabric/core/docs/adoption/`. Start with the `upgrade-*.md` files when you raise the version.
 
+To replace a hand-written pair of PostgreSQL and SQLite drizzle tables with one `defineTable` declaration, see `docs/adoption/define-table.md`.
+
 ## Subpath Exports
 
 - `@agent-fabric/core/db` — `createDbClient` (PostgreSQL or SQLite, including production), `createDbSingleton`, `runAdvisoryMigrations`, `pendingMigrations`, `checkTableShape` / `TableShapeError`, `convertTable` / `revertTable`, `writeAudit` / `listAudit`, optional `auditAppendOnly`, `coreMigrations`, opt-in `usersMigrations` / `apiKeysMigrations` / `auditMigrations`, `assertHaTopology`, and tenant helpers.

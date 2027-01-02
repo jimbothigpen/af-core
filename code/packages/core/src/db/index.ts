@@ -47,6 +47,16 @@ export {
 } from './tableShape.js';
 export { MigrationValueError, type MigrationMisfit, type MigrationMisfitRow } from './normalize.js';
 export { mcpServersMigrations } from './mcpServers.js';
+export {
+  col,
+  defineTable,
+  type DefinedTable,
+  type DualColumn,
+  type DualColumns,
+  type DualTableExtras,
+} from './defineTable.js';
+
+export { compareTables } from './compareTables.js';
 
 export {
   afAgentDecisions as afAgentDecisionsPg,
@@ -223,3 +233,9 @@ export {
 } from './normalizeColumns.js';
 
 export { redactDbError, sanitizeDbError, type SanitizedDbError } from './errors.js';
+
+export {
+  checkDeclaredTable,
+  type DeclaredTable,
+  type DeclaredTableCheckResult,
+} from './checkDeclaredTable.js';

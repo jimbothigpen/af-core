@@ -42,6 +42,7 @@ export interface AlignmentFinding {
   replaces: string;
   file: string;
   line: number;
+  hint?: string;
 }
 
 export interface AlignmentItem {
@@ -2007,11 +2008,6 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'hand-written tsvector columns and GIN indexes': nodes(isTsvectorSqlOrSchema),
   'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
   'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
-  'hand-written pgTable / sqliteTable copies': (scan) => {
-    const pg = calls(/^pgTable$/)(scan);
-    const sqlite = calls(/^sqliteTable$/)(scan);
-    return pg.length > 0 && sqlite.length > 0 ? [pg[0]!] : [];
-  },
   'ad-hoc dialect value mappers': nodes((node) =>
     getTs().isFunctionDeclaration(node) &&
     /^(?:booleanToInt|intToBoolean|isoTextToTimestamp|toBoolean|toJsonText)$/i.test(node.name?.text ?? '')),
@@ -2798,10 +2794,55 @@ const ENV_READER_TEXTS = new Set([
   'process.env parsing', 'parseInt(process.env.X)', 'fs.readFileSync(process.env.*_FILE)', 'untyped process.env access',
 ]);
 
+const TABLE_COPY_HINT = 'Declare the table once with defineTable from @agent-fabric/core/db.';
+
+function handWrittenTableCopies(scans: readonly Scan[]): Array<{ file: string; line: number }> {
+  const t = getTs();
+  const perScan = scans.map((scan) => {
+    const pg: Array<{ line: number; name: string | undefined }> = [];
+    const sqlite: Array<{ line: number; name: string | undefined }> = [];
+    walkNodes(scan.source.ast, (node) => {
+      if (!t.isCallExpression(node)) return;
+      const target = callee(node);
+      if (target !== 'pgTable' && target !== 'sqliteTable') return;
+      const entry = { line: lineOf(node), name: resolveExprText(node.arguments[0]) };
+      if (target === 'pgTable') pg.push(entry);
+      else sqlite.push(entry);
+    });
+    return { file: scan.source.file, pg, sqlite };
+  });
+
+  const pgNames = new Set<string>();
+  const sqliteNames = new Set<string>();
+  for (const item of perScan) {
+    for (const call of item.pg) if (call.name) pgNames.add(call.name);
+    for (const call of item.sqlite) if (call.name) sqliteNames.add(call.name);
+  }
+  const shared = new Set([...pgNames].filter((name) => sqliteNames.has(name)));
+
+  const findings: Array<{ file: string; line: number }> = [];
+  for (const item of perScan) {
+    if (item.pg.length > 0 && item.sqlite.length > 0) {
+      findings.push({ file: item.file, line: item.pg[0]!.line });
+      continue;
+    }
+    const match = [...item.pg, ...item.sqlite].find((call) => call.name !== undefined && shared.has(call.name));
+    if (match) findings.push({ file: item.file, line: match.line });
+  }
+  return findings;
+}
+
 function search(text: string, context: Context): AlignmentFinding[] | undefined {
   const at = (file: string, line: number): AlignmentFinding => ({ replaces: text, file, line });
   const own = context.scans.filter(({ source }) =>
     context.entry.area === TEST_AREA || (!TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file)));
+
+  if (text === 'hand-written pgTable / sqliteTable copies') {
+    return handWrittenTableCopies(own).map((found) => ({
+      ...at(found.file, found.line),
+      hint: TABLE_COPY_HINT,
+    }));
+  }
 
   const route = ROUTES[text];
   if (route) {
@@ -3249,7 +3290,9 @@ export function checkAlignment(
     errors.push(...routeErrors);
     if (uncovered.length > 0) {
       const places = uncovered.map((found) => `${found.file}:${found.line} (${found.replaces})`).join(', ');
-      errors.push(`own version of "${entry.id}": ${places}. Use core, or add an approved exception (reason, coreLacks, approvedBy, files)`);
+      const hints = [...new Set(uncovered.map((found) => found.hint).filter((hint): hint is string => Boolean(hint)))];
+      const guidance = hints.length > 0 ? ` ${hints.join(' ')}` : '';
+      errors.push(`own version of "${entry.id}": ${places}. Use core, or add an approved exception (reason, coreLacks, approvedBy, files)${guidance}`);
       return item('own');
     }
     if (used.length > 0) return item('used');
