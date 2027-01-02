@@ -56,6 +56,8 @@ export {
   type DualTableExtras,
 } from './defineTable.js';
 
+export { compareTables } from './compareTables.js';
+
 export {
   afAgentDecisions as afAgentDecisionsPg,
   afEventMarks as afEventMarksPg,
