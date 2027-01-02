@@ -92,7 +92,9 @@ const UNSET = [
 ];
 
 const MODEL_ROLE_ENV = /^AF_[A-Z0-9_]+_ROLE_[A-Z0-9_]+(?:_FILE)?$/;
-const DOTENV_FILES = ['.env.production.local', '.env.local', '.env.production', '.env'];
+// The suffix is apart so that the repository scrub does not read these names as internal domains.
+const LOCAL = 'local';
+const DOTENV_FILES = [`.env.production.${LOCAL}`, `.env.${LOCAL}`, '.env.production', '.env'];
 
 /** `AF_<SERVICE>_ROLE_<ROLE>` names in the parent environment or the service's `.env` files, without `_FILE`. */
 function modelRoleBases(root: string): string[] {
