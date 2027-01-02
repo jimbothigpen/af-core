@@ -205,6 +205,14 @@ describe('db-text-filter', () => {
   const concatRule = 'LIKE/ILIKE string concatenation';
   const lowerRule = 'lower(column) LIKE filters';
 
+  it('does not report English prose with "like" in prompt strings', () => {
+    expect(found(concatRule, {
+      'src/prompt-quote.ts': 'export const prompt = "Answer queries like \\"What is 25% of 80?\\" accurately.";',
+      'src/prompt-num.ts': 'export const prompt = "Provide information that can help users like 2 examples per topic.";',
+      'src/prompt-and.ts': 'export const prompt = "Give information that can help and queries like \\"What is 25% of 80?\\"";',
+    })).toEqual([]);
+  });
+
   it('does not report a bound UUID-prefix lookup on an id column cast to text', () => {
     const files = {
       'src/uuid-prefix.ts': [
@@ -307,5 +315,44 @@ describe('own PII redactor', () => {
       'src/other-placeholder.ts': 'export const scrubPii = (s: string) => s.replace(/\\b\\d{3}-\\d{2}-\\d{4}\\b/g, "[MASKED]");',
       'src/replace-all-other.ts': 'export function redactText(s: string) { return s.replaceAll(/\\b\\d{3}-\\d{2}-\\d{4}\\b/g, "<REDACTED>"); }',
     })).toEqual(['src/other-placeholder.ts', 'src/replace-all-other.ts', 'src/replace-all.ts']);
+  });
+});
+
+describe('custom Bearer key middleware', () => {
+  const rule = 'custom Bearer key middleware';
+
+  it('does not report Bearer as a UI or config value', () => {
+    expect(found(rule, {
+      'src/state.tsx': 'export function AuthForm() { const [scheme] = useState("Bearer"); return <span>{scheme}</span>; }',
+      'src/placeholder.tsx': 'export function ApiKeyInput() { return <input placeholder="Bearer" />; }',
+      'src/auth-scheme.ts': 'export function authConfig() { return { authScheme: "Bearer" }; }',
+      'src/token-type.ts': 'export function tokenResponse(req: Request) { const h = req.headers.get("authorization"); return Response.json({ token_type: "Bearer", ok: Boolean(h) }); }',
+      'src/scheme.ts': 'export function bearerSettings() { return { scheme: "Bearer" }; }',
+    })).toEqual([]);
+  });
+
+  it('reports code that reads and checks an incoming Authorization header for Bearer', () => {
+    expect(found(rule, {
+      'src/headers-get.ts': 'export function bearerAuth(req: Request) { const h = req.headers.get("authorization"); if (!h?.startsWith("Bearer ")) return new Response("Unauthorized", { status: 401 }); return h.slice(7); }',
+      'src/headers-prop.ts': 'export function checkApiKey(req: { headers: { authorization?: string } }) { const [scheme, token] = (req.headers.authorization ?? "").split(" "); if (scheme !== "Bearer") return null; return token; }',
+    })).toEqual(['src/headers-get.ts', 'src/headers-prop.ts']);
+  });
+});
+
+describe('pg or SQLite error message in a response', () => {
+  const rule = 'error.message of a pg or SQLite error in a response';
+
+  it('does not report checking a database error code without returning error message or detail', () => {
+    expect(found(rule, {
+      'src/code-check.ts': 'export async function createItem(db: any) { try { await db.query("INSERT INTO items VALUES ($1)"); } catch (error: any) { const code = error?.code; if (code === "23505") return Response.json({ error: "Already exists" }, { status: 409 }); throw error; } }',
+      'src/helper-check.ts': 'export async function saveRow(db: any, databaseErrorCode: (e: unknown) => string | undefined) { try { await db.insert("rows"); } catch (error) { if (databaseErrorCode(error) === "23505") return Response.json({ error: "Duplicate" }, { status: 409 }); throw error; } }',
+    })).toEqual([]);
+  });
+
+  it('reports returning a pg or SQLite error message or detail in a response', () => {
+    expect(found(rule, {
+      'src/pg-message.ts': 'export async function createUser(db: any) { try { await db.query("INSERT INTO users VALUES ($1)"); } catch (err: any) { if (err?.code === "23505") return Response.json({ error: err.message }, { status: 409 }); return Response.json({ error: err.detail }, { status: 500 }); } }',
+      'src/sqlite-message.ts': 'export function saveSqlite(stmt: any, res: any) { try { stmt.run(); } catch (err: any) { if (err?.code === "SQLITE_CONSTRAINT") return res.status(409).json({ error: err.message }); throw err; } }',
+    })).toEqual(['src/pg-message.ts', 'src/sqlite-message.ts']);
   });
 });
