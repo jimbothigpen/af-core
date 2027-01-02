@@ -507,6 +507,19 @@ describe('fullText tokenizer option (sqlite)', () => {
       expect(() => docsIndex(tokenizer)).toThrow(/tokenizer/i);
     }
   });
+
+  it('ignores replaces on SQLite', async () => {
+    await insertDoc(client, 'r1', 'SQLite ignores PostgreSQL replaces option');
+    await runAdvisoryMigrations(client, {
+      migrations: fullTextMigrations({
+        table: 'docs',
+        idColumn: 'id',
+        columns: ['title', 'body'],
+        replaces: { column: 'body', indexes: ['idx_missing'] },
+      }),
+    });
+    expect(await searchIds(client, 'replaces')).toEqual(['r1']);
+  });
 });
 
 describe.each<{ backend: DbBackend; skip?: boolean }>([
