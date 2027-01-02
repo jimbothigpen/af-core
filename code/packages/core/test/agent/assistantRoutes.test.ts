@@ -684,5 +684,15 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(doc.paths['/api/assistant/proposals/{id}/apply']?.post).toBeTruthy();
       expect(doc.paths['/api/assistant/proposals/{id}/reject']?.post).toBeTruthy();
     });
+
+    it('answers 404 instead of throwing on a malformed percent-encoded proposal id', async () => {
+      const { route } = setup('http://127.0.0.1:1', { service: 'svc', authorize: scoped() });
+      for (const path of ['/proposals/%ZZ/apply', '/proposals/%ZZ/reject']) {
+        const response = await route(post(path, 'svc:config:write'));
+        expect(response.status).toBe(404);
+        const body = (await response.json()) as { error: string };
+        expect(body.error).toBe('not_found');
+      }
+    });
   });
 }

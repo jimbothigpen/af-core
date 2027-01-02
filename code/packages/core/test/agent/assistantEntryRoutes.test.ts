@@ -207,6 +207,16 @@ describe('createAssistantEntryRoutes', () => {
     expect(offered).toEqual([]);
   });
 
+  it('answers 404 instead of throwing on a malformed percent-encoded action or proposal id', async () => {
+    const handle = route();
+    for (const path of ['/actions/%ZZ/confirm', '/actions/%ZZ/reject', '/proposals/%ZZ/apply', '/proposals/%ZZ/reject']) {
+      const response = await handle(post(path, 'user'));
+      expect(response.status).toBe(404);
+      const body = (await response.json()) as { error: string };
+      expect(body.error).toBe('not_found');
+    }
+  });
+
   it('ranks knowledge entries with the reranker role and falls back on failure', async () => {
     const knowledge = [
       { name: 'first', description: 'First', body: 'ONE' },

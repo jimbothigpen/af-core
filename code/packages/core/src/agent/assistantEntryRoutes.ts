@@ -208,6 +208,13 @@ export function createAssistantEntryRoutes(
     if (request.method !== 'POST') {
       return apiError(405, 'method_not_allowed', 'Method not allowed', { headers: { allow: 'POST' } });
     }
-    return decide ? decide(request, decodeURIComponent(match![2]!)) : chat(request);
+    if (!decide) return chat(request);
+    let id: string;
+    try {
+      id = decodeURIComponent(match![2]!);
+    } catch {
+      return apiError(404, 'not_found', 'Not found', { headers: NO_STORE_HEADERS });
+    }
+    return decide(request, id);
   };
 }
