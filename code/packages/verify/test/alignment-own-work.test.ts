@@ -107,3 +107,40 @@ describe('API key table', () => {
     })).toEqual(['src/builder.ts', 'src/constant.ts', 'src/create.ts', 'src/joined.ts', 'src/pg.ts', 'src/select.ts', 'src/update.ts']);
   });
 });
+
+describe('hand-written MCP call', () => {
+  const rule = 'hand-written JSON-RPC calls to MCP servers';
+
+  it('is not code that reads the method of an incoming request', () => {
+    expect(found(rule, {
+      'src/guard.ts': [
+        'export async function isToolsList(request: Request): Promise<boolean> {',
+        '  const body = await readJsonWithLimit<unknown>(request.clone());',
+        '  return [body].flat().some((m) => (m as { method?: unknown } | null)?.method === "tools/list");',
+        '}',
+      ].join('\n'),
+      'src/switch.ts': 'export function route(m: any) { switch (m.method) { case "tools/call": return 1; default: return 0; } }',
+      'src/type.ts': 'export type Rpc = { method: "tools/list" | "tools/call" };\nexport interface Call { method: "tools/call" }',
+      'src/reads.ts': 'const METHODS = new Set(["tools/list", "tools/call"]);\nexport const known = (m: string, list: string[]) => METHODS.has(m) || list.includes("tools/call") || m.startsWith("tools/list");',
+      'src/handler.ts': 'export function register(server: any, run: any) { server.setRequestHandler("tools/list", run); }',
+      'src/text.ts': 'export const fail = () => { throw new Error("tools/call result has no content"); };\nexport const seen = (body: string) => body.includes(\'"method":"tools/list"\');',
+    })).toEqual([]);
+  });
+
+  it('is a request that the code builds or sends', () => {
+    expect(found(rule, {
+      'src/fetch.ts': "export const list = (url: string) => fetch(url, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });",
+      'src/transport.ts': "export const call = (transport: any, name: string) => transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name } });",
+      'src/name.ts': "export const list = (client: any) => client.sendRequest('tools/list', {});",
+      'src/helper.ts': "export const run = (name: string) => rpc('tools/call', { name });",
+      'src/constant.ts': "const METHOD = 'tools/call';\nexport const message = (id: number) => ({ jsonrpc: '2.0', id, method: METHOD });",
+      'src/shorthand.ts': "export function message(all: boolean) { const method = all ? 'tools/list' : 'tools/call'; return { jsonrpc: '2.0', id: 1, method }; }",
+      'src/assign.ts': "export function message(body: any) { body.method = 'tools/call'; return body; }",
+      'src/raw.ts': 'export const list = (url: string) => fetch(url, { method: "POST", body: \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\' });',
+      'src/stdio.ts': 'export const list = (child: any) => child.stdin.write(\'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\\n\');',
+    })).toEqual([
+      'src/assign.ts', 'src/constant.ts', 'src/fetch.ts', 'src/helper.ts', 'src/name.ts',
+      'src/raw.ts', 'src/shorthand.ts', 'src/stdio.ts', 'src/transport.ts',
+    ]);
+  });
+});
