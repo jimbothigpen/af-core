@@ -21,6 +21,7 @@ import {
   createDbClient,
   createInMemoryAuditStore,
   createMutationAuditor,
+  fullTextMigrations,
   listAudit,
   runAdvisoryMigrations,
   withTransaction,
@@ -968,3 +969,195 @@ describe('AuditEntryInput.details', () => {
     expect(built.detailData).toEqual({ n: 1 });
   });
 });
+
+for (const backend of ['sqlite', 'postgres'] as const) {
+  describe.skipIf(backend === 'postgres' && !testDbUrl)(`listAudit actor[], q, search (${backend})`, () => {
+    let dbClient: import('../../src/db/index.js').DbClient;
+    let schema: PgTestSchema | undefined;
+
+    beforeEach(async () => {
+      if (backend === 'postgres') {
+        schema = await createPgTestSchema(testDbUrl!, 'af_audit_search');
+        dbClient = await schema.createClient({ env: {} });
+      } else {
+        dbClient = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
+      }
+      await runAdvisoryMigrations(dbClient, { migrations: coreMigrations });
+    });
+
+    afterEach(async () => {
+      if (schema) await schema.drop();
+      else await dbClient?.close();
+    });
+
+    it('filters by actor array with cursor paging, handles empty array, and isolates tenants', async () => {
+      const ids = [
+        '00000000-0000-4000-8000-000000000101',
+        '00000000-0000-4000-8000-000000000102',
+        '00000000-0000-4000-8000-000000000103',
+      ];
+      await writeAudit(
+        dbClient,
+        { actor: 'alice-oidc', action: 'a1', tenantId: 'acme' },
+        { idFactory: () => ids[0]!, now: () => new Date('2026-05-01T00:00:01.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        { actor: 'alice-apikey', action: 'a2', tenantId: 'acme' },
+        { idFactory: () => ids[1]!, now: () => new Date('2026-05-01T00:00:02.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        { actor: 'alice-oidc', action: 'a3', tenantId: 'acme' },
+        { idFactory: () => ids[2]!, now: () => new Date('2026-05-01T00:00:03.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        { actor: 'bob', action: 'a4', tenantId: 'acme' },
+        { idFactory: () => '00000000-0000-4000-8000-000000000104', now: () => new Date('2026-05-01T00:00:04.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        { actor: 'alice-oidc', action: 'a5', tenantId: 'other' },
+        { idFactory: () => '00000000-0000-4000-8000-000000000105', now: () => new Date('2026-05-01T00:00:05.000Z') },
+      );
+
+      const page1 = await listAudit(dbClient, {
+        tenantId: 'acme',
+        filter: { actor: ['alice-oidc', 'alice-apikey'] },
+        limit: 2,
+      });
+      expect(page1.items.map((r) => r.id)).toEqual([ids[2], ids[1]]);
+      expect(page1.nextCursor).not.toBeNull();
+
+      const page2 = await listAudit(dbClient, {
+        tenantId: 'acme',
+        filter: { actor: ['alice-oidc', 'alice-apikey'] },
+        cursor: page1.nextCursor,
+        limit: 2,
+      });
+      expect(page2.items.map((r) => r.id)).toEqual([ids[0]]);
+      expect(page2.nextCursor).toBeNull();
+
+      const empty = await listAudit(dbClient, {
+        tenantId: 'acme',
+        filter: { actor: [] },
+      });
+      expect(empty).toEqual({ items: [], nextCursor: null });
+    });
+
+    it('filters with q across all six text columns, newest first with cursor, and ignores empty q', async () => {
+      const entries = [
+        { id: '00000000-0000-4000-8000-000000000201', actor: 'alice', action: 'needle.action', tenantId: 'acme', ts: 1 },
+        { id: '00000000-0000-4000-8000-000000000202', actor: 'needle-actor', action: 'login', tenantId: 'acme', ts: 2 },
+        { id: '00000000-0000-4000-8000-000000000203', actor: 'alice', action: 'login', resourceType: 'needle_type', tenantId: 'acme', ts: 3 },
+        { id: '00000000-0000-4000-8000-000000000204', actor: 'alice', action: 'login', resourceId: 'needle-res', tenantId: 'acme', ts: 4 },
+        { id: '00000000-0000-4000-8000-000000000205', actor: 'alice', action: 'login', summary: 'Found Needle here', tenantId: 'acme', ts: 5 },
+        { id: '00000000-0000-4000-8000-000000000206', actor: 'alice', action: 'login', detail: { note: 'hidden needle' }, tenantId: 'acme', ts: 6 },
+        { id: '00000000-0000-4000-8000-000000000207', actor: 'alice', action: 'login', summary: 'unrelated', tenantId: 'acme', ts: 7 },
+        { id: '00000000-0000-4000-8000-000000000208', actor: 'alice', action: 'needle.other', tenantId: 'other', ts: 8 },
+      ];
+      for (const e of entries) {
+        await writeAudit(
+          dbClient,
+          {
+            actor: e.actor,
+            action: e.action,
+            resourceType: e.resourceType,
+            resourceId: e.resourceId,
+            summary: e.summary,
+            detail: e.detail,
+            tenantId: e.tenantId,
+          },
+          { idFactory: () => e.id, now: () => new Date(Date.UTC(2026, 4, 1, 0, 0, e.ts)) },
+        );
+      }
+
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await listAudit(dbClient, {
+          tenantId: 'acme',
+          filter: { q: 'NEEDLE' },
+          cursor,
+          limit: 4,
+        });
+        seen.push(...page.items.map((r) => r.id));
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+
+      expect(seen).toEqual([
+        '00000000-0000-4000-8000-000000000206',
+        '00000000-0000-4000-8000-000000000205',
+        '00000000-0000-4000-8000-000000000204',
+        '00000000-0000-4000-8000-000000000203',
+        '00000000-0000-4000-8000-000000000202',
+        '00000000-0000-4000-8000-000000000201',
+      ]);
+
+      const noWord = await listAudit(dbClient, { tenantId: 'acme', filter: { q: '   ' } });
+      expect(noWord.items).toHaveLength(7);
+    });
+
+    it('runs ranked searchFullText with other filters as where, isolates tenants, and rejects q or cursor', async () => {
+      const fts = fullTextMigrations({
+        table: 'audit_logs',
+        idColumn: 'id',
+        columns: ['action', 'actor', 'resource_type', 'resource_id', 'summary'],
+      });
+      await runAdvisoryMigrations(dbClient, { migrations: [...coreMigrations, ...fts] });
+
+      const lowId = '00000000-0000-4000-8000-000000000301';
+      const highId = '00000000-0000-4000-8000-000000000302';
+      const otherActorId = '00000000-0000-4000-8000-000000000303';
+      const otherTenantId = '00000000-0000-4000-8000-000000000304';
+
+      await writeAudit(
+        dbClient,
+        { actor: 'alice-1', action: 'deploy.run', summary: 'Started deployment', tenantId: 'acme' },
+        { idFactory: () => lowId, now: () => new Date('2026-05-02T00:00:01.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        {
+          actor: 'alice-2',
+          action: 'deployment.complete',
+          resourceType: 'deployment',
+          summary: 'Deployment finished deployment checks',
+          tenantId: 'acme',
+        },
+        { idFactory: () => highId, now: () => new Date('2026-05-02T00:00:02.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        { actor: 'bob', action: 'deploy.run', summary: 'Deployment by bob', tenantId: 'acme' },
+        { idFactory: () => otherActorId, now: () => new Date('2026-05-02T00:00:03.000Z') },
+      );
+      await writeAudit(
+        dbClient,
+        { actor: 'alice-1', action: 'deployment.run', summary: 'Deployment in other tenant', tenantId: 'other' },
+        { idFactory: () => otherTenantId, now: () => new Date('2026-05-02T00:00:04.000Z') },
+      );
+
+      const res = await listAudit(dbClient, {
+        tenantId: 'acme',
+        search: 'deployment',
+        filter: { actor: ['alice-1', 'alice-2'] },
+      });
+
+      expect(res.nextCursor).toBeNull();
+      expect(res.items.map((r) => r.id)).toEqual([highId, lowId]);
+      expect(res.items[0]!.rank).toBeGreaterThanOrEqual(res.items[1]!.rank!);
+      expect(typeof res.items[0]!.excerpt).toBe('string');
+      expect(Array.isArray(res.items[0]!.parts)).toBe(true);
+      expect(res.items[0]!.parts!.some((p) => p.match)).toBe(true);
+
+      await expect(
+        listAudit(dbClient, { tenantId: 'acme', search: 'deployment', filter: { q: 'deploy' } }),
+      ).rejects.toThrow();
+      await expect(
+        listAudit(dbClient, { tenantId: 'acme', search: 'deployment', cursor: encodeCursor({ createdAt: new Date(), id: lowId }) }),
+      ).rejects.toThrow();
+    });
+  });
+}
