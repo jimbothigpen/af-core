@@ -182,9 +182,19 @@ export function createServiceProtocols(options: ServiceProtocolsOptions): {
       throw new PublicError(503, 'service_unavailable', 'Assistant service unavailable');
     }
     if (!response.ok) {
-      const refusal = (await response.json()) as { error: string; message?: string };
+      let code = 'service_unavailable';
+      let message = `Assistant request failed (${response.status})`;
+      try {
+        const body = (await response.json()) as unknown;
+        if (isPlainObject(body) && typeof body.error === 'string' && body.error.trim()) {
+          code = body.error;
+          message = typeof body.message === 'string' && body.message.trim() ? body.message : body.error;
+        }
+      } catch {
+        // Non-JSON or empty error body: fall back to a plain status failure without upstream body text.
+      }
       const retryAfter = Number(response.headers.get('retry-after') ?? undefined);
-      throw new PublicError(response.status, refusal.error, refusal.message ?? refusal.error, {
+      throw new PublicError(response.status, code, message, {
         ...(retryAfter > 0 ? { retryAfter } : {}),
       });
     }

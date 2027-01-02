@@ -726,7 +726,12 @@ export function createDataAgentRoutes(options: DataAgentRoutesOptions): (request
         if (request.method !== 'POST') {
           return apiError(405, 'method_not_allowed', 'Method not allowed', { headers: { allow: 'POST' } });
         }
-        const id = decodeURIComponent(match[1]!);
+        let id: string;
+        try {
+          id = decodeURIComponent(match[1]!);
+        } catch {
+          return apiError(404, 'not_found', 'Not found', { headers: NO_STORE_HEADERS });
+        }
         return match[2] === 'confirm'
           ? handlers.confirmAction(request, id)
           : handlers.rejectAction(request, id);
