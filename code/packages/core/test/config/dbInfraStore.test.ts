@@ -306,6 +306,67 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect((await rows()).map((row) => row.key)).toEqual(['infra_settings.redis']);
       expect(readFileSync(file, 'utf8')).toBe('{ not json');
     });
+
+    it('lets an environment-named Redis win over an imported bootstrap.json when a key is present', async () => {
+      writeFileSync(
+        file,
+        JSON.stringify({ redis: { url: 'redis://from-file:6379', password: 'file-password', db: 4 } }),
+      );
+      const saved = await create().saved();
+      expect(saved.redis).toEqual(fromEnv().redis);
+      expect((await rows()).map((row) => row.key)).toEqual(['infra_settings.redis']);
+    });
+
+    it('still lets an admin save() win over the environment', async () => {
+      writeFileSync(file, JSON.stringify({ redis: { url: 'redis://from-file:6379', db: 4 } }));
+      const store = create();
+      await store.save({ redis: { ...fromEnv().redis, url: 'redis://admin-saved:6379', db: 7 } });
+      expect((await create().saved()).redis).toMatchObject({ url: 'redis://admin-saved:6379', db: 7 });
+    });
+
+    it('applies bootstrap.json in memory without writing rows when no key is configured', async () => {
+      const content = JSON.stringify({
+        redis: { url: 'redis://from-file:6379', password: 'file-password', db: 2 },
+        s3: { endpoint: 'https://s3-file.example.test', bucket: 'from-file' },
+      });
+      writeFileSync(file, content);
+      const noServerEnv = (): InfraConfig => ({
+        ...fromEnv(),
+        redis: { ...fromEnv().redis, url: '' },
+        s3: { ...fromEnv().s3, endpoint: '' },
+      });
+      const saved = await create({ environment: noServerEnv, env: { AF_BOOTSTRAP_PATH: file } }).saved();
+      expect(saved.redis).toMatchObject({ url: 'redis://from-file:6379', password: 'file-password', db: 2 });
+      expect(saved.s3).toMatchObject({ endpoint: 'https://s3-file.example.test', bucket: 'from-file' });
+      expect(await rows()).toEqual([]);
+      expect(readFileSync(file, 'utf8')).toBe(content);
+    });
+
+    it('lets an environment-named server win over bootstrap.json when no key is configured', async () => {
+      writeFileSync(
+        file,
+        JSON.stringify({
+          redis: { url: 'redis://from-file:6379', password: 'file-password', db: 2 },
+          s3: { endpoint: 'https://s3-file.example.test', bucket: 'from-file' },
+        }),
+      );
+      const saved = await create({ env: { AF_BOOTSTRAP_PATH: file } }).saved();
+      expect(saved.redis).toEqual(fromEnv().redis);
+      expect(saved.s3).toEqual(fromEnv().s3);
+      expect(await rows()).toEqual([]);
+    });
+
+    it('keeps letting an unmarked stored row win over the environment', async () => {
+      await createDbConfigStore(client).upsert({
+        key: 'infra_settings.redis',
+        value: encryptSecret(JSON.stringify({ url: 'redis://legacy-imported:6379', db: 6 }), {
+          env: { APP_ENCRYPTION_KEY: KEY },
+        }),
+        isSecret: true,
+        updatedAt: new Date(),
+      });
+      expect((await create().saved()).redis).toMatchObject({ url: 'redis://legacy-imported:6379', db: 6 });
+    });
   });
 }
 
