@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeAfKeys, fakeOidcProvider, temporaryDb } from '@agent-fabric/core/testing';
 import { createAfKeysClient, createOidcClient } from '../src/auth/index.js';
+import { createDbClient } from '../src/db/index.js';
 
 describe('published testing helpers', () => {
   it('signs in through the real OIDC client with tenant and group checks', async () => {
@@ -154,6 +156,99 @@ await db.cleanup();`;
       expect(row).toEqual({ name: 'api_keys' });
     } finally {
       await db.cleanup();
+    }
+  });
+
+  it('keeps a temporary SQLite file that can be reopened and opened twice', async () => {
+    const temporary = await temporaryDb('sqlite', { file: true });
+    const path = temporary.path!;
+    try {
+      const first = temporary.client;
+      if (first.backend !== 'sqlite') throw new Error('Wrong database backend');
+      expect(first.path).toBe(path);
+      expect(existsSync(path)).toBe(true);
+      expect(temporary.dataDir).toBeUndefined();
+      first.sqlite.exec("CREATE TABLE service_data (value text); INSERT INTO service_data VALUES ('one')");
+
+      const second = await createDbClient({ backend: 'sqlite', sqlitePath: path, env: {} });
+      if (second.backend !== 'sqlite') throw new Error('Wrong database backend');
+      try {
+        expect(second.sqlite.prepare('SELECT value FROM service_data').all()).toEqual([{ value: 'one' }]);
+        second.sqlite.exec("INSERT INTO service_data VALUES ('two')");
+        expect(first.sqlite.prepare('SELECT count(*) AS count FROM service_data').get()).toEqual({ count: 2 });
+      } finally {
+        await second.close();
+      }
+
+      await first.close();
+      const reopened = await createDbClient({ backend: 'sqlite', sqlitePath: path, env: {} });
+      if (reopened.backend !== 'sqlite') throw new Error('Wrong database backend');
+      try {
+        expect(reopened.sqlite.prepare('SELECT count(*) AS count FROM service_data').get()).toEqual({ count: 2 });
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await temporary.cleanup();
+    }
+    expect(existsSync(dirname(path))).toBe(false);
+    await temporary.cleanup();
+  });
+
+  it('closes an open client and removes the directory on cleanup', async () => {
+    const temporary = await temporaryDb('sqlite', { file: true });
+    const directory = dirname(temporary.path!);
+    await temporary.cleanup();
+    if (temporary.client.backend !== 'sqlite') throw new Error('Wrong database backend');
+    expect(temporary.client.sqlite.open).toBe(false);
+    expect(existsSync(directory)).toBe(false);
+  });
+
+  it('places the SQLite file where DATA_DIR puts it by default', async () => {
+    const temporary = await temporaryDb('sqlite', { file: true, dataDir: true });
+    const dataDir = temporary.dataDir!;
+    try {
+      const service = await createDbClient({ env: { DATA_DIR: dataDir } });
+      if (service.backend !== 'sqlite') throw new Error('Wrong database backend');
+      try {
+        expect(service.path).toBe(temporary.path);
+        expect(service.sqlite.prepare('SELECT count(*) AS count FROM users').get()).toEqual({ count: 0 });
+      } finally {
+        await service.close();
+      }
+    } finally {
+      await temporary.cleanup();
+    }
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it('creates no file without the file option', async () => {
+    const temporary = await temporaryDb('sqlite');
+    try {
+      if (temporary.client.backend !== 'sqlite') throw new Error('Wrong database backend');
+      expect(temporary.client.path).toBe(':memory:');
+      expect(temporary.path).toBeUndefined();
+      expect(temporary.dataDir).toBeUndefined();
+    } finally {
+      await temporary.cleanup();
+    }
+  });
+
+  it('rejects file options that cannot apply', async () => {
+    await expect(temporaryDb('sqlite', { dataDir: true })).rejects.toThrow('requires file');
+    await expect(temporaryDb('postgres', { file: true })).rejects.toThrow('sqlite');
+  });
+
+  it('removes the temporary directory when a migration fails', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'af-testing-'));
+    vi.stubEnv('TMPDIR', parent);
+    try {
+      const failing = { id: 'failing', sqlite: ['NOT SQL'], pg: ['NOT SQL'] };
+      await expect(temporaryDb('sqlite', { file: true, migrations: [failing] })).rejects.toThrow();
+      expect(readdirSync(parent)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 });

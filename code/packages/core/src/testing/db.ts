@@ -1,34 +1,64 @@
 import { randomUUID } from 'node:crypto';
-import { createDbClient, type DbBackend, type DbClient } from '../db/client.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createDbClient, resolveSqlitePath, type DbBackend, type DbClient } from '../db/client.js';
 import { runAdvisoryMigrations, type Migration } from '../db/migrate.js';
 
 export interface TemporaryDb {
   client: DbClient;
+  /** The SQLite database file; set with the `file` option. */
+  path?: string;
+  /** The `DATA_DIR` that holds the database file; set with the `dataDir` option. */
+  dataDir?: string;
   cleanup(): Promise<void>;
 }
 
 export interface TemporaryDbOptions {
   databaseUrl?: string;
   migrations?: readonly Migration[];
+  /** SQLite only: use a file in a new temporary directory, which `cleanup()` removes, instead of `:memory:`. */
+  file?: boolean;
+  /** With `file`: put the file where a service with `DATA_DIR=<dataDir>` opens it by default. */
+  dataDir?: boolean;
 }
 
 export async function temporaryDb(backend: DbBackend, options: TemporaryDbOptions = {}): Promise<TemporaryDb> {
   const migrationOpts = options.migrations ? { env: {}, migrations: [...options.migrations] } : { env: {} };
   if (backend !== 'sqlite' && backend !== 'postgres') throw new Error('Unknown temporary database backend');
+  if (options.dataDir && !options.file) throw new Error('temporaryDb: dataDir requires file: true');
+  if (options.file && backend !== 'sqlite') throw new Error('temporaryDb: file is only for the sqlite backend');
   if (backend === 'sqlite') {
-    const client = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
+    const directory = options.file ? await mkdtemp(join(tmpdir(), 'af-test-db-')) : undefined;
+    const removeDirectory = async () => {
+      if (directory) await rm(directory, { recursive: true, force: true });
+    };
+    const dataDir = options.dataDir ? directory : undefined;
+    let path: string | undefined;
+    let client: DbClient;
     try {
-      await runAdvisoryMigrations(client, migrationOpts);
+      if (dataDir) path = resolveSqlitePath({ DATA_DIR: dataDir });
+      else if (directory) path = join(directory, 'db.sqlite');
+      client = await createDbClient({ backend, sqlitePath: path ?? ':memory:', env: {} });
+      try {
+        await runAdvisoryMigrations(client, migrationOpts);
+      } catch (error) {
+        await client.close();
+        throw error;
+      }
     } catch (error) {
-      await client.close();
+      await removeDirectory();
       throw error;
     }
     let closed = false;
     return {
       client,
+      ...(path !== undefined && { path }),
+      ...(dataDir !== undefined && { dataDir }),
       async cleanup() {
         if (closed) return;
         await client.close();
+        await removeDirectory();
         closed = true;
       },
     };
