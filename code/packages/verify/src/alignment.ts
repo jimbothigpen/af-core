@@ -1050,10 +1050,14 @@ function insertsAuditRows(node: ts.Node): boolean {
   if (AUDIT_TARGET_RE.test(node.expression.expression.getText()) || (target && AUDIT_TARGET_RE.test(target.getText()))) return true;
   const values = t.isPropertyAccessExpression(node.parent) && node.parent.name.text === 'values' &&
     t.isCallExpression(node.parent.parent) ? node.parent.parent.arguments[0] : undefined;
-  return [target, values].some((row) => {
+  const isAuditRow = (row: ts.Node | undefined): boolean => {
     if (!row || !t.isObjectLiteralExpression(row)) return false;
     const keys = row.properties.map((property) => property.name?.getText() ?? '');
     return keys.includes('action') && keys.some((key) => /^(?:actor\w*|userId|user_id|subject)$/.test(key));
+  };
+  return [target, values].some((value) => {
+    if (!value) return false;
+    return t.isArrayLiteralExpression(value) ? value.elements.some(isAuditRow) : isAuditRow(value);
   });
 }
 
@@ -1211,7 +1215,7 @@ function likeTextFilters(pattern: RegExp): Detector {
 }
 
 const READS_AUTH_HEADER_RE =
-  /\b(?:headers?\s*(?:\?\.)?\s*\.\s*authorization\b|headers?\s*(?:\?\.)?\s*\[\s*['"]authorization['"]\s*\]|(?:headers?|req|request|h)\s*(?:\?\.)?\s*\.(?:get|has|header|getHeader|hasHeader)\s*\(\s*['"]authorization['"]\s*\)|(?:get|read|has)Header\s*\([^)]*['"]authorization['"]\s*\))/i;
+  /(?:^|[^\w])(?:headers?\s*(?:\?\.)?\s*\.\s*authorization\b|headers?\s*(?:\?\.)?\s*\[\s*['"]authorization['"]\s*\]|(?:headers?|req|request|h)\s*(?:\?\.)?\s*\.(?:get|has|header|getHeader|hasHeader)\s*\(\s*['"]authorization['"]\s*\)|(?:\(\s*(?:await\s+)?headers?\s*\(\s*\)\s*\)|(?:await\s+)?headers?\s*\(\s*\))\s*(?:\?\.)?\s*\.(?:get|has|header|getHeader|hasHeader)\s*\(\s*['"]authorization['"]\s*\)|(?:get|read|has)Header\s*\([^)]*['"]authorization['"]\s*\))/i;
 
 function isBearerCheckNode(node: ts.Node): boolean {
   if (!/^Bearer\s*$/.test(stringText(node) ?? '')) return false;
@@ -1385,7 +1389,7 @@ function isAdHocGroupToRoleMapping(node: ts.Node): boolean {
 const TSVECTOR_SQL_FN_RE = /\b(?:to_tsvector|plainto_tsquery|websearch_to_tsquery|phraseto_tsquery|to_tsquery)\s*\(/i;
 const TSVECTOR_SQL_DDL_RE =
   /\b(?:CREATE(?:\s+TEMP(?:ORARY)?)?\s+TABLE|ALTER\s+TABLE|ADD(?:\s+COLUMN)?|CREATE(?:\s+UNIQUE)?\s+INDEX|USING\s+GIN|GENERATED\s+ALWAYS\s+AS)\b[\s\S]*\b(?:tsvector|gin_trgm_ops)\b|::\s*tsvector\b|\bCAST\s*\([^)]+\s+AS\s+tsvector\b/i;
-const TSVECTOR_IDENT_RE = /\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery|gin_trgm_ops)\b/i;
+const TSVECTOR_IDENT_RE = /\b(?:tsvector|to_tsvector|to_tsquery|plainto_tsquery|phraseto_tsquery|websearch_to_tsquery|gin_trgm_ops)\b/i;
 
 function isTsvectorSqlOrSchema(node: ts.Node): boolean {
   const t = getTs();
