@@ -1061,20 +1061,26 @@ function insertsAuditRows(node: ts.Node): boolean {
   });
 }
 
-/** A table definition, an SQL statement or a query builder call on the table `name`. */
-function usesTable(name: string): Detector {
+/**
+ * A table definition, an SQL statement or a query builder call on the table `name`.
+ * With `migrationSql: false`, SQL strings in a migration file are not reported.
+ */
+function usesTable(name: string, { migrationSql = true } = {}): Detector {
   const table = String.raw`(?:["\x60]?\w+["\x60]?\.)?["\x60]?${name}\b`;
   const statement = new RegExp(
     String.raw`\b(?:(?:CREATE(?:\s+TEMP(?:ORARY)?)?\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|INSERT\s+INTO|DELETE\s+FROM)\s+${table}|UPDATE\s+${table}["\x60]?\s+SET\b|SELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+${table})`, 'i');
   // A fragment that a query is put together from.
   const clause = new RegExp(String.raw`^\s*(?:FROM|JOIN|INTO)\s+${table}`);
-  return nodes((node) => {
-    const t = getTs();
-    if (t.isCallExpression(node) && /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable|createTable|table|from|into|knex)$/.test(callee(node) ?? '') &&
-      resolveExprText(node.arguments[0]) === name) return true;
-    const text = t.isTemplateExpression(node) ? resolveExprText(node) : stringText(node);
+  const builderCall = (node: ts.Node): boolean =>
+    getTs().isCallExpression(node) && /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable|createTable|table|from|into|knex)$/.test(callee(node) ?? '') &&
+    resolveExprText(node.arguments[0]) === name;
+  const sqlString = (node: ts.Node): boolean => {
+    const text = getTs().isTemplateExpression(node) ? resolveExprText(node) : stringText(node);
     return text !== undefined && (statement.test(text) || clause.test(text));
-  });
+  };
+  const builderCalls = nodes(builderCall);
+  const all = nodes((node) => builderCall(node) || sqlString(node));
+  return (scan) => (!migrationSql && MIGRATION_PATH_RE.test(scan.source.file) ? builderCalls : all)(scan);
 }
 
 const ID_COLUMN_RE = /(?:^|\.)(?:id|[a-z0-9_]+_id|[a-z][a-zA-Z0-9]*Id)$/;
@@ -1908,7 +1914,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'theme or language kept in the browser only': nodes((node) =>
     /(?:locale|language|lang|theme)/i.test(surroundingFunction(node)) &&
     /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
-  'custom API key tables': usesTable('api_keys'),
+  // A migration that upgrades the table defines no key table of its own.
+  'custom API key tables': usesTable('api_keys', { migrationSql: false }),
   'custom Bearer key middleware': nodes((node) =>
     isBearerCheckNode(node) && READS_AUTH_HEADER_RE.test(surroundingFunction(node))),
   'custom introspection TTL caches': nodes((node) =>
