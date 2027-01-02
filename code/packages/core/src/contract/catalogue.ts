@@ -139,7 +139,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'afAgentDecisionsSqlite',
       ],
     },
-    appliesWhen: 'The service defines or inspects core SQL tables across PostgreSQL and SQLite.',
+    appliesWhen: 'The service declares, checks or converts SQL tables across PostgreSQL and SQLite.',
     replaces: ['hand-written pgTable / sqliteTable copies', 'ad-hoc dialect value mappers'],
     required: false,
   }),

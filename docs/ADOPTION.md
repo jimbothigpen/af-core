@@ -41,6 +41,7 @@ Adopt the shared modules in this order so each layer builds on the previous one:
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)
      Normalized PostgreSQL and SQLite table, column, index, tenancy, and migration rules across services, plus normalizing existing service table columns with `normalizeColumns`.
      Run structure checks with [database verification](./adoption/database.md).
+   - **One table declaration for PostgreSQL and SQLite (`defineTable`)** — [docs/adoption/define-table.md](./adoption/define-table.md)
 2. **Sessions, Local Users, Single Sign-On, Roles, and Keys** — [docs/adoption/sign-in.md](./adoption/sign-in.md)
    Move session cookies/stores, local password auth, OIDC SSO, role derivation, and API key authentication onto `@agent-fabric/core/auth`.
 3. **Request Bodies, Errors, and Limits** — [docs/adoption/requests.md](./adoption/requests.md)
