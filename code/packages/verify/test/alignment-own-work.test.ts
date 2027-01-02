@@ -241,3 +241,71 @@ describe('db-text-filter', () => {
     ]);
   });
 });
+
+describe('own Redis client', () => {
+  const rule = 'new Redis(process.env.REDIS_URL)';
+
+  it('does not flag createClient from non-redis packages or other Cluster classes', () => {
+    expect(found(rule, {
+      'src/supabase.ts': 'import { createClient } from "@supabase/supabase-js"; export const client = createClient("https://example.supabase.co", "key");',
+      'src/other-cluster.ts': 'import { OtherClient } from "./other"; export const c = new OtherClient.Cluster(["node1"]);',
+    })).toEqual([]);
+  });
+
+  it('flags redis v4 createClient() and new IORedis.Cluster()', () => {
+    expect(found(rule, {
+      'src/redis-v4.ts': 'import { createClient } from "redis"; export const client = createClient({ url: process.env.REDIS_URL });',
+      'src/redis-v4-ns.ts': 'import * as redis from "redis"; export const client = redis.createClient();',
+      'src/redis-v4-default.ts': 'import redis from "redis"; export const client = redis.createClient();',
+      'src/cluster.ts': 'import IORedis from "ioredis"; export const cluster = new IORedis.Cluster([{ host: "127.0.0.1", port: 6379 }]);',
+    })).toEqual(['src/cluster.ts', 'src/redis-v4-default.ts', 'src/redis-v4-ns.ts', 'src/redis-v4.ts']);
+  });
+});
+
+describe('own role fallback and gateway resolver', () => {
+  const roleRule = 'custom role fallback runners';
+  const gatewayRule = 'custom gateway endpoint resolvers';
+
+  it('does not flag non-routing role helpers or non-gateway endpoint helpers', () => {
+    expect(found(roleRule, {
+      'src/rbac-role.ts': 'export const getFallbackRole = (user: { role?: string }) => user.role ?? "viewer";',
+      'src/role-helper.ts': 'export class AuthHelper { resolveUserRole(claims: string[]) { return claims[0] ?? "user"; } }',
+    })).toEqual([]);
+
+    expect(found(gatewayRule, {
+      'src/webhook-endpoint.ts': 'export const getWebhookEndpoint = (id: string) => `/api/webhooks/${id}`;',
+      'src/api-endpoint.ts': 'export class ApiClient { resolvePath(path: string) { return new URL(path, "https://api.example.com").toString(); } }',
+    })).toEqual([]);
+  });
+
+  it('flags arrow functions and methods implementing role fallback or gateway resolution', () => {
+    expect(found(roleRule, {
+      'src/arrow-role.ts': 'export const runWithRoleFallback = async (role: string, targets: string[]) => { for (const model of targets) { try { return await callModel(model, role); } catch {} } throw new Error("all failed"); };',
+      'src/method-role.ts': 'export class Router { async executeRoleSlot(slot: string, providers: any[]) { for (const p of providers) { try { return await p.generate(slot); } catch {} } } }',
+    })).toEqual(['src/arrow-role.ts', 'src/method-role.ts']);
+
+    expect(found(gatewayRule, {
+      'src/arrow-gateway.ts': 'export const getGatewayUrl = (role: string) => process.env.AI_GATEWAY_URL ?? `http://localhost:4000/${role}/v1`;',
+      'src/method-gateway.ts': 'export class GatewayClient { resolveModelEndpoint(model: string) { return `${this.baseUrl}/models/${model}`; } }',
+    })).toEqual(['src/arrow-gateway.ts', 'src/method-gateway.ts']);
+  });
+});
+
+describe('own PII redactor', () => {
+  const rule = 'custom regex PII redactors';
+
+  it('does not flag whitespace or HTML scrubbing', () => {
+    expect(found(rule, {
+      'src/scrub-whitespace.ts': 'export const scrubWhitespace = (s: string) => s.replaceAll(/\\s+/g, " ").trim();',
+      'src/scrub-html.ts': 'export function scrubHtml(s: string) { return s.replaceAll(/<[^>]+>/g, ""); }',
+    })).toEqual([]);
+  });
+
+  it('flags .replaceAll() and non-standard redaction placeholders', () => {
+    expect(found(rule, {
+      'src/replace-all.ts': 'export const redactPii = (s: string) => s.replaceAll(/\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b/gi, "[EMAIL]");',
+      'src/other-placeholder.ts': 'export const scrubPii = (s: string) => s.replace(/\\b\\d{3}-\\d{2}-\\d{4}\\b/g, "[MASKED]");',
+      'src/replace-all-other.ts': 'export function redactText(s: string) { return s.replaceAll(/\\b\\d{3}-\\d{2}-\\d{4}\\b/g, "<REDACTED>"); }',
+    })).toEqual(['src/other-placeholder.ts', 'src/replace-all-other.ts', 'src/replace-all.ts']);
+  });
+});
