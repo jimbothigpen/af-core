@@ -424,14 +424,12 @@ function surroundingFunctionNode(node: ts.Node): ts.SignatureDeclaration | undef
  * A function around the node, the nearest or an outer one, runs git: it calls
  * `git` or `runGit`, or `exec`, `execFile` or `spawn` with the command `'git'`.
  * A file written there is for git. Names and comments do not make a function run
- * git. A function named for an upload or a blob, anywhere around the node, ends
- * the exemption.
+ * git. A git-running function, or one around it, named for an upload or a blob
+ * ends the exemption; a helper inside it, such as a nested `writeBlob`, does not.
  */
 function inFunctionThatRunsGit(node: ts.Node): boolean {
   const t = getTs();
-  for (let current = node.parent; current; current = current.parent) {
-    if (t.isFunctionLike(current) && /upload|blob/i.test(functionName(current))) return false;
-  }
+  let runsGit = false;
   for (let current = node.parent; current; current = current.parent) {
     if (!t.isFunctionLike(current)) continue;
     let runs = false;
@@ -441,9 +439,11 @@ function inFunctionThatRunsGit(node: ts.Node): boolean {
       runs ||= /(?:^|\.)(?:git|runGit)$/.test(name) ||
         (/(?:^|\.)(?:exec|execFile|spawn)$/.test(name) && literalText(child.arguments[0]) === 'git');
     });
-    if (runs) return true;
+    if (!runs) continue;
+    if (/upload|blob/i.test(functionName(current))) return false;
+    runsGit = true;
   }
-  return false;
+  return runsGit;
 }
 
 const jsxAttr = (attributes: ts.JsxAttributes, name: string): ts.JsxAttribute | undefined => {
