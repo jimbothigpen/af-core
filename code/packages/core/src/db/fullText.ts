@@ -33,12 +33,25 @@ export interface FullTextMigrationsOptions {
   tokenizer?: string;
   /**
    * Existing PostgreSQL `tsvector` column and/or indexes to adopt or remove
-   * instead of creating duplicates. Ignored on SQLite.
+   * instead of creating duplicates. Ignored on SQLite. Throws `FullTextError`
+   * if `column` is not a generated `tsvector` column, if its generation
+   * expression differs from what these options create (including when it is
+   * already named `search_tsv`), if `search_tsv` already exists beside another
+   * `column`, or if any listed index is unique, primary, or backs a constraint.
    */
   replaces?: {
-    /** Existing generated `tsvector` column to rename to `search_tsv`. */
+    /**
+     * Existing generated `tsvector` column whose generation expression matches
+     * these options, renamed to `search_tsv` if needed. Refuses non-generated,
+     * non-`tsvector`, or mismatched expressions, and refuses when `search_tsv`
+     * already exists beside another column.
+     */
     column?: string;
-    /** Existing index names on `table` to rename (when matching) or drop. */
+    /**
+     * Existing non-unique, non-constraint index names on `table` to rename
+     * (when matching) or drop. Refuses unique, primary, or constraint-backing
+     * indexes with `FullTextError`.
+     */
     indexes?: readonly string[];
   };
 }
@@ -350,9 +363,49 @@ async function probePgTrgmIndexDef(
   }
 }
 
+async function probePgGeneratedColumnExpr(
+  tx: Extract<TransactionClient, { backend: 'postgres' }>,
+  nspname: string,
+  table: string,
+  language: string,
+  concatExpr: string,
+): Promise<string> {
+  const suffix = `${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+  const tmpTable = `_af_ft_col_probe_${suffix}`;
+  const probeCol = `_af_ft_probe_tsv_${suffix}`;
+  await tx.client.query(
+    `CREATE TEMP TABLE "${tmpTable}" (LIKE "${nspname}"."${table}")`,
+  );
+  try {
+    await tx.client.query(
+      `ALTER TABLE pg_temp."${tmpTable}" ADD COLUMN "${probeCol}" tsvector GENERATED ALWAYS AS (to_tsvector('${language}'::regconfig, ${concatExpr})) STORED`,
+    );
+    const probeRes = await tx.client.query<{ generation_expr: string | null }>(
+      `SELECT pg_get_expr(d.adbin, d.adrelid) AS generation_expr
+       FROM pg_class c
+       JOIN pg_attribute a ON a.attrelid = c.oid
+       JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+       WHERE c.relnamespace = pg_my_temp_schema()
+         AND c.relname = $1
+         AND a.attname = $2`,
+      [tmpTable, probeCol],
+    );
+    const expr = probeRes.rows[0]?.generation_expr;
+    if (!expr) {
+      throw new FullTextError(
+        `Failed to inspect expected generation expression for "${table}"`,
+      );
+    }
+    return expr;
+  } finally {
+    await tx.client.query(`DROP TABLE IF EXISTS pg_temp."${tmpTable}"`);
+  }
+}
+
 async function runPgReplaces(
   tx: Extract<TransactionClient, { backend: 'postgres' }>,
   table: string,
+  language: string,
   concatExpr: string,
   replaceColumn: string | undefined,
   replaceIndexes: readonly string[] | undefined,
@@ -371,16 +424,20 @@ async function runPgReplaces(
   const tableInfo = tableRes.rows[0];
   if (!tableInfo) return;
 
+  let shouldRenameColumn = false;
   if (replaceColumn !== undefined) {
     const colRes = await tx.client.query<{
       attname: string;
       data_type: string;
       is_generated: boolean;
+      generation_expr: string | null;
     }>(
       `SELECT a.attname,
               format_type(a.atttypid, a.atttypmod) AS data_type,
-              (a.attgenerated IN ('s', 'v')) AS is_generated
+              (a.attgenerated IN ('s', 'v')) AS is_generated,
+              pg_get_expr(d.adbin, d.adrelid) AS generation_expr
        FROM pg_attribute a
+       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
        WHERE a.attrelid = $1
          AND a.attnum > 0
          AND NOT a.attisdropped
@@ -396,29 +453,53 @@ async function runPgReplaces(
           `Cannot replace column "${replaceColumn}" on "${table}": expected a generated tsvector column`,
         );
       }
+      const expectedExpr = await probePgGeneratedColumnExpr(
+        tx,
+        tableInfo.nspname,
+        table,
+        language,
+        concatExpr,
+      );
+      if (existing.generation_expr !== expectedExpr) {
+        throw new FullTextError(
+          `Cannot replace column "${replaceColumn}" on "${table}": generation expression ${existing.generation_expr ?? '<none>'} does not match expected ${expectedExpr}`,
+        );
+      }
       if (replaceColumn !== 'search_tsv') {
         if (hasSearchTsv) {
           throw new FullTextError(
             `Cannot rename column "${replaceColumn}" to "search_tsv" on "${table}": "search_tsv" already exists`,
           );
         }
-        await tx.client.query(
-          `ALTER TABLE "${tableInfo.nspname}"."${table}" RENAME COLUMN "${replaceColumn}" TO "search_tsv"`,
-        );
+        shouldRenameColumn = true;
       }
     }
   }
 
-  if (replaceIndexes && replaceIndexes.length > 0) {
-    const tsvIndexName = `${table}_search_tsv_idx`;
-    const trgmIndexName = `${table}_search_trgm_idx`;
-    const lookupNames = [...new Set([...replaceIndexes, tsvIndexName, trgmIndexName])];
+  let indexRows: Array<{
+    relname: string;
+    indexdef: string;
+    indisunique: boolean;
+    indisprimary: boolean;
+    has_constraint: boolean;
+  }> = [];
+  const tsvIndexName = `${table}_search_tsv_idx`;
+  const trgmIndexName = `${table}_search_trgm_idx`;
 
+  if (replaceIndexes && replaceIndexes.length > 0) {
+    const lookupNames = [...new Set([...replaceIndexes, tsvIndexName, trgmIndexName])];
     const idxRes = await tx.client.query<{
       relname: string;
       indexdef: string;
+      indisunique: boolean;
+      indisprimary: boolean;
+      has_constraint: boolean;
     }>(
-      `SELECT c.relname, pg_get_indexdef(c.oid) AS indexdef
+      `SELECT c.relname,
+              pg_get_indexdef(c.oid) AS indexdef,
+              i.indisunique,
+              i.indisprimary,
+              EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid) AS has_constraint
        FROM pg_index i
        JOIN pg_class c ON c.oid = i.indexrelid
        WHERE i.indrelid = $1
@@ -426,8 +507,28 @@ async function runPgReplaces(
          AND c.relname = ANY($3::text[])`,
       [tableInfo.oid, tableInfo.relnamespace, lookupNames],
     );
+    indexRows = idxRes.rows;
 
-    const byName = new Map(idxRes.rows.map((r) => [r.relname, r.indexdef]));
+    const byName = new Map(indexRows.map((r) => [r.relname, r]));
+    for (const idxName of replaceIndexes) {
+      const info = byName.get(idxName);
+      if (!info) continue;
+      if (info.indisunique || info.indisprimary || info.has_constraint) {
+        throw new FullTextError(
+          `Cannot replace index "${idxName}" on "${table}": index is unique, primary, or backs a constraint`,
+        );
+      }
+    }
+  }
+
+  if (shouldRenameColumn && replaceColumn !== undefined) {
+    await tx.client.query(
+      `ALTER TABLE "${tableInfo.nspname}"."${table}" RENAME COLUMN "${replaceColumn}" TO "search_tsv"`,
+    );
+  }
+
+  if (replaceIndexes && replaceIndexes.length > 0) {
+    const byName = new Map(indexRows.map((r) => [r.relname, r.indexdef]));
     let hasTsvIndex = byName.has(tsvIndexName);
     let hasTrgmIndex = byName.has(trgmIndexName);
     const tsvDef = 'USING gin (search_tsv)';
@@ -483,6 +584,7 @@ async function runPgReplaces(
 
 function replacesMigration(
   table: string,
+  language: string,
   concatExpr: string,
   replaceColumn: string | undefined,
   replaceIndexes: readonly string[] | undefined,
@@ -493,7 +595,7 @@ function replacesMigration(
     sqlite: [],
     run(tx) {
       if (tx.backend !== 'postgres') return undefined;
-      return runPgReplaces(tx, table, concatExpr, replaceColumn, replaceIndexes);
+      return runPgReplaces(tx, table, language, concatExpr, replaceColumn, replaceIndexes);
     },
   };
 }
@@ -527,7 +629,9 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
   const concatExpr = buildConcatExpr(columns);
 
   return [
-    ...(hasReplaces ? [replacesMigration(table, concatExpr, replaceColumn, replaceIndexes)] : []),
+    ...(hasReplaces
+      ? [replacesMigration(table, language, concatExpr, replaceColumn, replaceIndexes)]
+      : []),
     {
       id: `fulltext_${table}_v1`,
       pg: [
