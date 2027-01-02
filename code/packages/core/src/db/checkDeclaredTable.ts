@@ -1,4 +1,4 @@
-import { is, SQL } from 'drizzle-orm';
+import { Column, is, SQL, StringChunk } from 'drizzle-orm';
 import { getTableConfig as pgGetTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { getTableConfig as sqliteGetTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { DbClient, PgDbClient, SqliteDbClient } from './client.js';
@@ -25,6 +25,10 @@ interface ColumnSnapshot {
   type: string;
   notNull: boolean;
   defaultSpec: DefaultSpec;
+  identity?: 'always' | 'by default';
+  generated?: 'stored' | 'virtual';
+  /** Declared SQLite collation, upper case. */
+  collation?: string;
 }
 
 interface IndexSnapshot {
@@ -32,10 +36,15 @@ interface IndexSnapshot {
   unique: boolean;
   columns: string[];
   partial: boolean;
+  /** Per column, upper case. Compared on SQLite only. */
+  collations?: string[];
+  nullsNotDistinct?: boolean;
 }
 
 interface ForeignKeySnapshot {
   columns: string[];
+  /** PostgreSQL only; undefined is the current schema. */
+  targetSchema?: string;
   targetTable: string;
   targetColumns: string[];
   onDelete: string;
@@ -48,42 +57,70 @@ interface TableSnapshot {
   indexes: IndexSnapshot[];
   foreignKeys: ForeignKeySnapshot[];
   checks: Set<string>;
+  rowSecurity: boolean;
+  autoIncrement: boolean;
+  /** The live SQLite index behind the primary key, if it has one. */
+  primaryKeyIndexes?: IndexSnapshot[];
 }
 
+/** Lower-cases what PostgreSQL folds: everything outside a quoted identifier. */
+function foldPgTypeName(raw: string): string {
+  return raw
+    .trim()
+    .split(/("(?:[^"]|"")*")/)
+    .map((part, i) => {
+      if (i % 2 === 0) return part.toLowerCase().replace(/\s+/g, ' ');
+      return /^"[a-z_][a-z0-9_$]*"$/.test(part) ? part.slice(1, -1) : part;
+    })
+    .join('');
+}
+
+const PG_TYPE_ALIASES: Record<string, string> = {
+  int: 'integer',
+  int4: 'integer',
+  serial: 'integer',
+  int8: 'bigint',
+  bigserial: 'bigint',
+  int2: 'smallint',
+  smallserial: 'smallint',
+  float4: 'real',
+  float8: 'double precision',
+  bool: 'boolean',
+  timestamptz: 'timestamp with time zone',
+  timestamp: 'timestamp without time zone',
+  timetz: 'time with time zone',
+  time: 'time without time zone',
+  varchar: 'character varying',
+  char: 'character',
+  decimal: 'numeric',
+  varbit: 'bit varying',
+};
+
 function normalizePgTypeName(raw: string): string {
-  const s = raw.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (s.endsWith('[]')) {
-    return `${normalizePgTypeName(s.slice(0, -2))}[]`;
+  let s = foldPgTypeName(raw);
+  // PostgreSQL records neither the number of dimensions nor a size.
+  const array = /(\[\d*\])+$/.exec(s);
+  if (array) return `${normalizePgTypeName(s.slice(0, array.index))}[]`;
+  if (s.startsWith('"')) return s;
+  // The precision sits inside some names: "timestamp (3) with time zone".
+  let modifier = '';
+  const found = /\s*\(([^)]*)\)/.exec(s);
+  if (found) {
+    modifier = found[1]!.replace(/\s/g, '');
+    s = (s.slice(0, found.index) + s.slice(found.index + found[0].length)).trim();
   }
-  switch (s) {
-    case 'int':
-    case 'int4':
-    case 'serial':
-      return 'integer';
-    case 'int8':
-    case 'bigserial':
-      return 'bigint';
-    case 'int2':
-    case 'smallserial':
-      return 'smallint';
-    case 'float4':
-      return 'real';
-    case 'float8':
-      return 'double precision';
-    case 'bool':
-      return 'boolean';
-    case 'timestamptz':
-      return 'timestamp with time zone';
-    case 'timestamp':
-      return 'timestamp without time zone';
-    case 'varchar':
-      return 'character varying';
-    default:
-      if (s.startsWith('varchar(')) {
-        return `character varying${s.slice('varchar'.length)}`;
-      }
-      return s;
-  }
+  let base = PG_TYPE_ALIASES[s] ?? s;
+  if (base === 'numeric' && modifier && !modifier.includes(',')) modifier += ',0';
+  if (base === 'character' && !modifier) modifier = '1';
+  if (!modifier) return base;
+  const zone = / (with|without) time zone$/.exec(base);
+  if (zone) base = base.slice(0, zone.index);
+  return `${base}(${modifier})${zone ? zone[0] : ''}`;
+}
+
+/** A type name without its length or precision. */
+function pgBaseType(type: string): string {
+  return type.replace(/\([\d,]+\)/, '');
 }
 
 /**
@@ -122,6 +159,102 @@ function unquoteSqlString(quoted: string): string {
   return quoted.slice(1, -1).replace(/''/g, "'");
 }
 
+const PG_NUMERIC_TYPES = new Set([
+  'smallint',
+  'integer',
+  'bigint',
+  'real',
+  'double precision',
+  'numeric',
+]);
+
+/** A PostgreSQL number default, kept as text so that no digit is lost. */
+class PgNumber {
+  constructor(readonly text: string) {}
+  toJSON(): string {
+    return this.text;
+  }
+}
+
+/** A PostgreSQL array default, compared element by element. */
+class PgArray {
+  constructor(readonly items: unknown[]) {}
+  toJSON(): unknown[] {
+    return this.items;
+  }
+}
+
+/** One spelling per decimal value, or null when the input is not a number. */
+function canonicalDecimal(text: string): string | null {
+  const m = /^([+-])?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text.trim());
+  if (!m || !(m[2] || m[3])) return null;
+  const fraction = m[3] ?? '';
+  const digits = `${m[2]}${fraction}`.replace(/^0+/, '');
+  const significant = digits.replace(/0+$/, '');
+  if (!significant) return '0';
+  const exponent = Number(m[4] ?? 0) - fraction.length + digits.length - significant.length;
+  return `${m[1] === '-' ? '-' : ''}${significant}e${exponent}`;
+}
+
+/** Splits at top-level commas, outside quotes and brackets. */
+function splitList(body: string, quote: "'" | '"'): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let current = '';
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (quoted) {
+      if (c === '\\' && quote === '"') current += body[i++]!;
+      else if (c === quote) quoted = false;
+    } else if (c === quote) quoted = true;
+    else if (c === '[' || c === '(' || c === '{') depth++;
+    else if (c === ']' || c === ')' || c === '}') depth--;
+    else if (c === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += body[i] ?? '';
+  }
+  if (current.trim() || parts.length > 0) parts.push(current.trim());
+  return parts;
+}
+
+/** The `{...}` text form of an array. */
+function parsePgArrayText(text: string, elementType: string): PgArray | null {
+  if (!text.startsWith('{') || !text.endsWith('}')) return null;
+  const items = splitList(text.slice(1, -1), '"').map((item) => {
+    if (item.startsWith('{')) return parsePgArrayText(item, elementType);
+    if (item.startsWith('"')) return pgScalar(item.slice(1, -1).replace(/\\(.)/g, '$1'), elementType);
+    return /^null$/i.test(item) ? null : pgScalar(item, elementType);
+  });
+  return new PgArray(items);
+}
+
+/** The value of a quoted literal of the given type. */
+function pgScalar(text: string, type: string): unknown {
+  const base = pgBaseType(type);
+  if (base === 'jsonb' || base === 'json') {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  if (base === 'timestamp with time zone' || base === 'timestamp without time zone') {
+    const ms = Date.parse(text);
+    if (!Number.isNaN(ms)) return new Date(ms);
+  }
+  // PostgreSQL prints a negative or large number as '-1'::integer.
+  if (PG_NUMERIC_TYPES.has(base) && canonicalDecimal(text) !== null) return new PgNumber(text);
+  return text;
+}
+
+const PG_CAST = String.raw`(?:::(?:"(?:[^"]|"")*"|[a-zA-Z0-9_.\s[\]]|\(\d+(?:,\s*\d+)?\))+)*`;
+const PG_STRING_DEFAULT = new RegExp(`^('(?:[^']|'')*')${PG_CAST}$`);
+const PG_ARRAY_DEFAULT = new RegExp(String.raw`^ARRAY\[(.*)\]${PG_CAST}$`, 's');
+
 function parsePgDefault(raw: string | null, normalizedType: string): DefaultSpec {
   if (raw === null) return { kind: 'none' };
   let trimmed = raw.trim();
@@ -131,28 +264,27 @@ function parsePgDefault(raw: string | null, normalizedType: string): DefaultSpec
       trimmed = inner;
     }
   }
-  const strMatch = /^('(?:[^']|'')*')(?:::[a-zA-Z0-9_.\s[\]"]+)*$/.exec(trimmed);
+  const isArray = normalizedType.endsWith('[]');
+  const elementType = isArray ? normalizedType.slice(0, -2) : normalizedType;
+  const arrayMatch = isArray ? PG_ARRAY_DEFAULT.exec(trimmed) : null;
+  if (arrayMatch) {
+    const items: unknown[] = [];
+    for (const element of splitList(arrayMatch[1]!, "'")) {
+      const nested = element.startsWith('ARRAY[');
+      const spec = parsePgDefault(element, nested ? normalizedType : elementType);
+      if (spec.kind === 'literal') items.push(spec.value);
+      else if (/^NULL(::.*)?$/i.test(element)) items.push(null);
+      else return { kind: 'expr' };
+    }
+    return { kind: 'literal', value: new PgArray(items) };
+  }
+  const strMatch = PG_STRING_DEFAULT.exec(trimmed);
   if (strMatch) {
     const unquoted = unquoteSqlString(strMatch[1]!);
-    // The empty array. Other array literals stay as text.
-    if (normalizedType.endsWith('[]') && unquoted === '{}') return { kind: 'literal', value: [] };
-    if (normalizedType === 'jsonb' || normalizedType === 'json') {
-      try {
-        return { kind: 'literal', value: JSON.parse(unquoted) };
-      } catch {
-        return { kind: 'literal', value: unquoted };
-      }
+    if (isArray) {
+      return { kind: 'literal', value: parsePgArrayText(unquoted, elementType) ?? unquoted };
     }
-    if (
-      normalizedType === 'timestamp with time zone' ||
-      normalizedType === 'timestamp without time zone'
-    ) {
-      const ms = Date.parse(unquoted);
-      if (!Number.isNaN(ms)) {
-        return { kind: 'literal', value: new Date(ms) };
-      }
-    }
-    return { kind: 'literal', value: unquoted };
+    return { kind: 'literal', value: pgScalar(unquoted, normalizedType) };
   }
   const boolMatch = /^(true|false)(?:::[a-zA-Z0-9_.\s]+)?$/i.exec(trimmed);
   if (boolMatch) {
@@ -160,7 +292,7 @@ function parsePgDefault(raw: string | null, normalizedType: string): DefaultSpec
   }
   const numMatch = /^(-?\d+(?:\.\d+)?)(?:::[a-zA-Z0-9_.\s]+)?$/.exec(trimmed);
   if (numMatch) {
-    return { kind: 'literal', value: Number(numMatch[1]) };
+    return { kind: 'literal', value: new PgNumber(numMatch[1]!) };
   }
   return { kind: 'expr' };
 }
@@ -206,6 +338,18 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 function literalsEqual(declared: unknown, actual: unknown): boolean {
+  if (actual instanceof PgArray) {
+    return (
+      Array.isArray(declared) &&
+      declared.length === actual.items.length &&
+      declared.every((v, i) => literalsEqual(v, actual.items[i]))
+    );
+  }
+  if (actual instanceof PgNumber) {
+    if (!['number', 'bigint', 'string'].includes(typeof declared)) return false;
+    const expected = canonicalDecimal(String(declared));
+    return expected !== null && expected === canonicalDecimal(actual.text);
+  }
   if (declared instanceof Date) {
     if (actual instanceof Date) return declared.getTime() === actual.getTime();
     if (typeof actual === 'number') return declared.getTime() === actual;
@@ -233,6 +377,34 @@ function literalsEqual(declared: unknown, actual: unknown): boolean {
   return Object.is(declared, actual);
 }
 
+/**
+ * The column, and any collation, of an index entry. drizzle states `desc()` and
+ * `collate` as SQL around a column; other expressions stay `(expr)`.
+ */
+function declaredIndexColumn(entry: unknown): { name: string; collation?: string } {
+  if (is(entry, SQL)) {
+    let column: Column | undefined;
+    let rest = '';
+    for (const chunk of entry.queryChunks) {
+      if (is(chunk, StringChunk)) rest += chunk.value.join('');
+      else if (is(chunk, Column) && !column) column = chunk;
+      else return { name: '(expr)' };
+    }
+    const m =
+      /^\s*(?:collate\s+"?(\w+)"?)?(?:\s*\b(?:asc|desc))?(?:\s*\bnulls\s+(?:first|last))?\s*$/i.exec(
+        rest,
+      );
+    return column && m ? { name: column.name, collation: m[1] } : { name: '(expr)' };
+  }
+  const name = (entry as { name?: unknown }).name;
+  return { name: typeof name === 'string' ? name : '(expr)' };
+}
+
+/** The collation a column type such as `text collate nocase` states. */
+function typeCollation(sqlType: string): string {
+  return /\bcollate\s+["'`[]?(\w+)/i.exec(sqlType)?.[1] ?? 'binary';
+}
+
 function buildDeclaredSnapshot(
   backend: 'postgres' | 'sqlite',
   declared: DeclaredTable,
@@ -244,14 +416,21 @@ function buildDeclaredSnapshot(
     const indexes: IndexSnapshot[] = [];
 
     for (const col of cfg.columns) {
+      const identity = (col as { generatedIdentity?: { type: 'always' | 'byDefault' } })
+        .generatedIdentity?.type;
+      const generated = col.generated ? 'stored' : undefined;
       columns.set(col.name, {
         name: col.name,
-        type: normalizePgTypeName(col.getSQLType()),
+        type: declaredPgType(col),
         notNull: col.notNull,
         // A serial column's sequence default is part of its type.
-        defaultSpec: /serial/i.test(col.getSQLType())
-          ? { kind: 'expr' }
-          : declaredDefaultSpec(col.default),
+        defaultSpec: generated
+          ? { kind: 'none' }
+          : /serial/i.test(col.getSQLType())
+            ? { kind: 'expr' }
+            : declaredDefaultSpec(col.default),
+        identity: identity === 'byDefault' ? 'by default' : identity,
+        generated,
       });
       if (col.primary) pkCols.push(col.name);
       if (col.isUnique && col.uniqueName) {
@@ -260,6 +439,7 @@ function buildDeclaredSnapshot(
           unique: true,
           columns: [col.name],
           partial: false,
+          nullsNotDistinct: col.uniqueType === 'not distinct',
         });
       }
     }
@@ -273,13 +453,14 @@ function buildDeclaredSnapshot(
         unique: true,
         columns: u.columns.map((c) => c.name),
         partial: false,
+        nullsNotDistinct: u.nullsNotDistinct,
       });
     }
     for (const idx of cfg.indexes) {
       indexes.push({
         name: idx.config.name ?? null,
         unique: Boolean(idx.config.unique),
-        columns: idx.config.columns.map((c) => ('name' in c && typeof c.name === 'string' ? c.name : '(expr)')),
+        columns: idx.config.columns.map((c) => declaredIndexColumn(c).name),
         partial: Boolean(idx.config.where),
       });
     }
@@ -288,6 +469,7 @@ function buildDeclaredSnapshot(
       const ref = fk.reference();
       return {
         columns: ref.columns.map((c) => c.name),
+        targetSchema: pgGetTableConfig(ref.foreignTable).schema,
         targetTable: pgGetTableConfig(ref.foreignTable).name,
         targetColumns: ref.foreignColumns.map((c) => c.name),
         onDelete: normalizeAction(fk.onDelete),
@@ -300,7 +482,15 @@ function buildDeclaredSnapshot(
     return {
       table: cfg.name,
       schema: cfg.schema,
-      snapshot: { columns, primaryKey, indexes, foreignKeys, checks },
+      snapshot: {
+        columns,
+        primaryKey,
+        indexes,
+        foreignKeys,
+        checks,
+        rowSecurity: cfg.enableRLS || cfg.policies.length > 0,
+        autoIncrement: false,
+      },
     };
   }
 
@@ -308,22 +498,31 @@ function buildDeclaredSnapshot(
   const columns = new Map<string, ColumnSnapshot>();
   const pkCols: string[] = [];
   const indexes: IndexSnapshot[] = [];
+  const collationOf = (name: string): string =>
+    typeCollation(cfg.columns.find((c) => c.name === name)?.getSQLType() ?? '').toUpperCase();
+  const uniqueOn = (name: string | null, names: string[]): IndexSnapshot => ({
+    name,
+    unique: true,
+    columns: names,
+    partial: false,
+    collations: names.map(collationOf),
+  });
+  let autoIncrement = false;
 
   for (const col of cfg.columns) {
+    const generated = col.generated ? (col.generated.mode ?? 'virtual') : undefined;
     columns.set(col.name, {
       name: col.name,
       type: normalizeSqliteAffinity(col.getSQLType()),
       notNull: col.notNull,
-      defaultSpec: declaredDefaultSpec(col.default),
+      defaultSpec: generated ? { kind: 'none' } : declaredDefaultSpec(col.default),
+      generated,
+      collation: typeCollation(col.getSQLType()).toUpperCase(),
     });
     if (col.primary) pkCols.push(col.name);
+    if ((col as { autoIncrement?: boolean }).autoIncrement) autoIncrement = true;
     if (col.isUnique && col.uniqueName) {
-      indexes.push({
-        name: col.uniqueName,
-        unique: true,
-        columns: [col.name],
-        partial: false,
-      });
+      indexes.push(uniqueOn(col.uniqueName, [col.name]));
     }
   }
 
@@ -331,19 +530,21 @@ function buildDeclaredSnapshot(
     cfg.primaryKeys.length > 0 ? cfg.primaryKeys[0]!.columns.map((c) => c.name) : pkCols;
 
   for (const u of cfg.uniqueConstraints) {
-    indexes.push({
-      name: u.getName() ?? null,
-      unique: true,
-      columns: u.columns.map((c) => c.name),
-      partial: false,
-    });
+    indexes.push(
+      uniqueOn(
+        u.getName() ?? null,
+        u.columns.map((c) => c.name),
+      ),
+    );
   }
   for (const idx of cfg.indexes) {
+    const entries = idx.config.columns.map(declaredIndexColumn);
     indexes.push({
       name: idx.config.name ?? null,
       unique: Boolean(idx.config.unique),
-      columns: idx.config.columns.map((c) => ('name' in c && typeof c.name === 'string' ? c.name : '(expr)')),
+      columns: entries.map((e) => e.name),
       partial: Boolean(idx.config.where),
+      collations: entries.map((e) => e.collation?.toUpperCase() ?? collationOf(e.name)),
     });
   }
 
@@ -363,8 +564,45 @@ function buildDeclaredSnapshot(
   return {
     table: cfg.name,
     schema: undefined,
-    snapshot: { columns, primaryKey, indexes, foreignKeys, checks },
+    snapshot: {
+      columns,
+      primaryKey,
+      indexes,
+      foreignKeys,
+      checks,
+      rowSecurity: false,
+      autoIncrement,
+    },
   };
+}
+
+function declaredPgType(col: ReturnType<typeof pgGetTableConfig>['columns'][number]): string {
+  let base: unknown = col;
+  let suffix = '';
+  while ((base as { baseColumn?: unknown }).baseColumn) {
+    base = (base as { baseColumn: unknown }).baseColumn;
+    suffix = '[]';
+  }
+  // An enum's name is an identifier, whose case PostgreSQL keeps when quoted.
+  const enumName = (base as { enum?: { enumName?: string } }).enum?.enumName;
+  if (enumName === undefined) return normalizePgTypeName(col.getSQLType());
+  return `${foldPgTypeName(`"${enumName.replace(/"/g, '""')}"`)}${suffix}`;
+}
+
+/** An enum in a named schema is qualified only when the live type is not in it. */
+function declaredEnumSchema(
+  col: ReturnType<typeof pgGetTableConfig>['columns'][number],
+): string | undefined {
+  let base: unknown = col;
+  while ((base as { baseColumn?: unknown }).baseColumn) {
+    base = (base as { baseColumn: unknown }).baseColumn;
+  }
+  return (base as { enum?: { schema?: string } }).enum?.schema;
+}
+
+/** JSON text of a default; a bigint has none of its own. */
+function showValue(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => (typeof v === 'bigint' ? String(v) : v));
 }
 
 function compareSnapshots(
@@ -381,6 +619,16 @@ function compareSnapshots(
       differences.push(`missing column "${name}" (expected ${dCol.type})`);
       continue;
     }
+    if (aCol.identity !== dCol.identity) {
+      differences.push(
+        `column "${name}" is ${aCol.identity ? `identity ${aCol.identity}` : 'not an identity column'}, expected ${dCol.identity ? `identity ${dCol.identity}` : 'no identity'}`,
+      );
+    }
+    if (aCol.generated !== dCol.generated) {
+      differences.push(
+        `column "${name}" is ${aCol.generated ? `generated (${aCol.generated})` : 'not generated'}, expected ${dCol.generated ? `generated (${dCol.generated})` : 'a plain column'}`,
+      );
+    }
     if (aCol.type !== dCol.type) {
       differences.push(`column "${name}" has type ${aCol.type}, expected ${dCol.type}`);
     }
@@ -389,21 +637,23 @@ function compareSnapshots(
         `column "${name}" is ${aCol.notNull ? 'NOT NULL' : 'nullable'}, expected ${dCol.notNull ? 'NOT NULL' : 'nullable'}`,
       );
     }
-    if (dCol.defaultSpec.kind === 'none' && aCol.defaultSpec.kind !== 'none') {
+    if (aCol.generated || dCol.generated) {
+      // A generated column's expression is not a default.
+    } else if (dCol.defaultSpec.kind === 'none' && aCol.defaultSpec.kind !== 'none') {
       differences.push(`column "${name}" has unexpected SQL default`);
     } else if (dCol.defaultSpec.kind !== 'none' && aCol.defaultSpec.kind === 'none') {
       differences.push(`column "${name}" is missing expected SQL default`);
     } else if (dCol.defaultSpec.kind === 'literal') {
       if (aCol.defaultSpec.kind === 'expr') {
         differences.push(
-          `column "${name}" has non-literal SQL default, expected ${JSON.stringify(dCol.defaultSpec.value)}`,
+          `column "${name}" has non-literal SQL default, expected ${showValue(dCol.defaultSpec.value)}`,
         );
       } else if (
         aCol.defaultSpec.kind === 'literal' &&
         !literalsEqual(dCol.defaultSpec.value, aCol.defaultSpec.value)
       ) {
         differences.push(
-          `column "${name}" has default ${JSON.stringify(aCol.defaultSpec.value)}, expected ${JSON.stringify(dCol.defaultSpec.value)}`,
+          `column "${name}" has default ${showValue(aCol.defaultSpec.value)}, expected ${showValue(dCol.defaultSpec.value)}`,
         );
       }
     }
@@ -419,6 +669,37 @@ function compareSnapshots(
     differences.push(
       `primary key columns [${actual.primaryKey.join(', ')}] do not match expected [${declared.primaryKey.join(', ')}]`,
     );
+  }
+
+  if (declared.autoIncrement !== actual.autoIncrement) {
+    differences.push(
+      actual.autoIncrement
+        ? 'primary key has AUTOINCREMENT, which is not declared'
+        : 'primary key is missing the declared AUTOINCREMENT',
+    );
+  }
+
+  const compareUniqueness = (aIdx: IndexSnapshot, dIdx: IndexSnapshot, label: string) => {
+    if (!aIdx.unique || !dIdx.unique) return;
+    if (Boolean(aIdx.nullsNotDistinct) !== Boolean(dIdx.nullsNotDistinct)) {
+      differences.push(
+        `${label} has NULLS ${aIdx.nullsNotDistinct ? 'NOT ' : ''}DISTINCT, expected NULLS ${dIdx.nullsNotDistinct ? 'NOT ' : ''}DISTINCT`,
+      );
+    }
+    aIdx.collations?.forEach((collation, i) => {
+      const expected = dIdx.collations?.[i] ?? 'BINARY';
+      if (aIdx.columns[i] !== '(expr)' && collation !== expected) {
+        differences.push(
+          `${label} uses collation ${collation} on "${aIdx.columns[i]}", expected ${expected}`,
+        );
+      }
+    });
+  };
+
+  // SQLite's index on a primary key uses the column's collation.
+  for (const key of actual.primaryKeyIndexes ?? []) {
+    const expected = key.columns.map((name) => declared.columns.get(name)?.collation ?? 'BINARY');
+    compareUniqueness(key, { ...key, collations: expected }, 'primary key');
   }
 
   // Indexes and unique constraints
@@ -445,6 +726,7 @@ function compareSnapshots(
             `index "${aIdx.name}" has partial=${aIdx.partial}, expected partial=${dIdx.partial}`,
           );
         }
+        compareUniqueness(aIdx, dIdx, `index "${aIdx.name}"`);
       } else {
         unmatchedActualIdx.push(aIdx);
       }
@@ -464,7 +746,8 @@ function compareSnapshots(
           d.columns.join(',') === aIdx.columns.join(','),
       );
       if (matchPos !== -1) {
-        remainingDeclaredIdx.splice(matchPos, 1);
+        const dIdx = remainingDeclaredIdx.splice(matchPos, 1)[0]!;
+        compareUniqueness(aIdx, dIdx, `unique constraint [${aIdx.columns.join(', ')}]`);
         continue;
       }
     }
@@ -484,7 +767,7 @@ function compareSnapshots(
 
   // Foreign keys
   const fkSig = (fk: ForeignKeySnapshot) =>
-    `${fk.columns.join(',')}->${fk.targetTable}(${fk.targetColumns.join(',')})`;
+    `${fk.columns.join(',')}->${fk.targetSchema ? `${fk.targetSchema}.` : ''}${fk.targetTable}(${fk.targetColumns.join(',')})`;
   const remainingDeclaredFk = [...declared.foreignKeys];
   for (const aFk of actual.foreignKeys) {
     const sig = fkSig(aFk);
@@ -516,6 +799,14 @@ function compareSnapshots(
     }
   }
 
+  if (declared.rowSecurity !== actual.rowSecurity) {
+    differences.push(
+      actual.rowSecurity
+        ? 'table has row level security enabled, which is not declared'
+        : 'table is missing the declared row level security',
+    );
+  }
+
   return differences;
 }
 
@@ -523,9 +814,14 @@ async function readPgSnapshot(
   client: PgDbClient,
   table: string,
   schema: string | undefined,
-): Promise<TableSnapshot | null> {
-  const relRes = await client.pool.query<{ oid: number }>(
-    `SELECT c.oid::int AS oid
+  enumSchemas: ReadonlyMap<string, string>,
+): Promise<{ snapshot: TableSnapshot; currentSchema: string } | null> {
+  const relRes = await client.pool.query<{
+    oid: number;
+    relrowsecurity: boolean;
+    current_schema: string;
+  }>(
+    `SELECT c.oid::int AS oid, c.relrowsecurity, current_schema()::text AS current_schema
      FROM pg_catalog.pg_class c
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = COALESCE($1, current_schema())
@@ -534,7 +830,7 @@ async function readPgSnapshot(
     [schema ?? null, table],
   );
   if (relRes.rows.length === 0) return null;
-  const oid = relRes.rows[0]!.oid;
+  const { oid, relrowsecurity, current_schema: currentSchema } = relRes.rows[0]!;
 
   const colRes = await client.pool.query<{
     attnum: number;
@@ -542,14 +838,26 @@ async function readPgSnapshot(
     attnotnull: boolean;
     type_name: string;
     default_expr: string | null;
+    identity: string;
+    generated: string;
+    type_schema: string;
+    base_type: string;
   }>(
     `SELECT
        a.attnum::int AS attnum,
        a.attname,
        a.attnotnull,
        pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name,
-       pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr
+       pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr,
+       a.attidentity::text AS identity,
+       a.attgenerated::text AS generated,
+       tn.nspname::text AS type_schema,
+       bt.typname::text AS base_type
      FROM pg_catalog.pg_attribute a
+     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+     JOIN pg_catalog.pg_type bt
+       ON bt.oid = CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN t.typelem ELSE t.oid END
+     JOIN pg_catalog.pg_namespace tn ON tn.oid = bt.typnamespace
      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
      WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
      ORDER BY a.attnum`,
@@ -559,13 +867,22 @@ async function readPgSnapshot(
   const columns = new Map<string, ColumnSnapshot>();
   const attnumToName = new Map<number, string>();
   for (const row of colRes.rows) {
-    const type = normalizePgTypeName(row.type_name);
+    let type = normalizePgTypeName(row.type_name);
+    const enumSchema = enumSchemas.get(row.attname);
+    if (enumSchema !== undefined) {
+      const name = foldPgTypeName(`"${row.base_type.replace(/"/g, '""')}"`);
+      const qualifier = row.type_schema === enumSchema ? '' : `${row.type_schema}.`;
+      type = `${qualifier}${name}${type.endsWith('[]') ? '[]' : ''}`;
+    }
+    const generated = row.generated === 's' ? 'stored' : row.generated === 'v' ? 'virtual' : undefined;
     attnumToName.set(row.attnum, row.attname);
     columns.set(row.attname, {
       name: row.attname,
       type,
       notNull: row.attnotnull,
-      defaultSpec: parsePgDefault(row.default_expr, type),
+      defaultSpec: generated ? { kind: 'none' } : parsePgDefault(row.default_expr, type),
+      identity: row.identity === 'a' ? 'always' : row.identity === 'd' ? 'by default' : undefined,
+      generated,
     });
   }
 
@@ -575,13 +892,16 @@ async function readPgSnapshot(
     indisprimary: boolean;
     indkey: string;
     is_partial: boolean;
+    nulls_not_distinct: boolean;
   }>(
     `SELECT
        ic.relname AS name,
        i.indisunique,
        i.indisprimary,
        i.indkey::text AS indkey,
-       (i.indpred IS NOT NULL) AS is_partial
+       (i.indpred IS NOT NULL) AS is_partial,
+       -- Absent before PostgreSQL 15.
+       COALESCE((to_jsonb(i) ->> 'indnullsnotdistinct')::boolean, false) AS nulls_not_distinct
      FROM pg_catalog.pg_index i
      JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
      WHERE i.indrelid = $1`,
@@ -607,6 +927,7 @@ async function readPgSnapshot(
         unique: row.indisunique,
         columns: cols,
         partial: row.is_partial,
+        nullsNotDistinct: row.nulls_not_distinct,
       });
     }
   }
@@ -616,6 +937,7 @@ async function readPgSnapshot(
     contype: string;
     conkey: number[] | null;
     target_table: string | null;
+    target_schema: string | null;
     confkey: number[] | null;
     confdeltype: string;
     confupdtype: string;
@@ -626,6 +948,7 @@ async function readPgSnapshot(
        c.contype::text AS contype,
        c.conkey::int[] AS conkey,
        ft.relname AS target_table,
+       fn.nspname AS target_schema,
        c.confkey::int[] AS confkey,
        c.confdeltype::text AS confdeltype,
        c.confupdtype::text AS confupdtype,
@@ -639,6 +962,7 @@ async function readPgSnapshot(
        ) ELSE NULL END AS target_cols
      FROM pg_catalog.pg_constraint c
      LEFT JOIN pg_catalog.pg_class ft ON ft.oid = c.confrelid
+     LEFT JOIN pg_catalog.pg_namespace fn ON fn.oid = ft.relnamespace
      WHERE c.conrelid = $1 AND c.contype IN ('f', 'c')`,
     [oid],
   );
@@ -651,6 +975,7 @@ async function readPgSnapshot(
     } else if (row.contype === 'f' && row.target_table) {
       foreignKeys.push({
         columns: (row.conkey ?? []).map((n) => attnumToName.get(n) ?? `(attnum:${n})`),
+        targetSchema: row.target_schema ?? undefined,
         targetTable: row.target_table,
         targetColumns: row.target_cols ?? [],
         onDelete: pgFkActionFromCode(row.confdeltype),
@@ -659,17 +984,61 @@ async function readPgSnapshot(
     }
   }
 
-  return { columns, primaryKey, indexes, foreignKeys, checks };
+  return {
+    currentSchema,
+    snapshot: {
+      columns,
+      primaryKey,
+      indexes,
+      foreignKeys,
+      checks,
+      rowSecurity: relrowsecurity,
+      autoIncrement: false,
+    },
+  };
 }
 
-function extractSqliteCheckNames(createSql: string): Set<string> {
-  const names = new Set<string>();
-  const re = /\bCONSTRAINT\s+(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$]*))\s+CHECK\b/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(createSql)) !== null) {
-    const name = match[1] ?? match[2] ?? match[3] ?? match[4];
-    if (name) names.add(name);
+interface SqlToken {
+  /** A `word` may be a keyword; a `name` or string is quoted. */
+  kind: 'word' | 'quoted' | 'other';
+  text: string;
+}
+
+/** Splits SQLite DDL, dropping comments, so that quoted text is never read as SQL. */
+function tokenizeSqlite(ddl: string): SqlToken[] {
+  const re =
+    /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\s+)|('(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\])|([A-Za-z0-9_$\u0080-\uffff]+)|([\s\S])/g;
+  const tokens: SqlToken[] = [];
+  for (const [, skipped, quoted, word, other] of ddl.matchAll(re)) {
+    if (skipped !== undefined) continue;
+    if (quoted !== undefined) {
+      const close = quoted.slice(-1);
+      const body = quoted.slice(1, -1);
+      tokens.push({
+        kind: 'quoted',
+        text: close === ']' ? body : body.replaceAll(close + close, close),
+      });
+    } else if (word !== undefined) {
+      tokens.push({ kind: 'word', text: word });
+    } else {
+      tokens.push({ kind: 'other', text: other! });
+    }
   }
+  return tokens;
+}
+
+function isKeyword(token: SqlToken | undefined, keyword: string): boolean {
+  return token?.kind === 'word' && token.text.toUpperCase() === keyword;
+}
+
+function extractSqliteCheckNames(tokens: SqlToken[]): Set<string> {
+  const names = new Set<string>();
+  tokens.forEach((token, i) => {
+    const name = tokens[i + 1];
+    if (isKeyword(token, 'CONSTRAINT') && isKeyword(tokens[i + 2], 'CHECK') && name) {
+      names.add(name.text);
+    }
+  });
   return names;
 }
 
@@ -686,19 +1055,33 @@ function readSqliteSnapshot(client: SqliteDbClient, table: string): TableSnapsho
   if (!masterRow) return null;
 
   const colRows = client.sqlite
-    .prepare<[], { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }>(
-      `PRAGMA table_info(${quoteSqliteIdent(table)})`,
+    .prepare<
+      [],
+      {
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+        hidden: number;
+      }
+    >(
+      // table_info leaves out generated columns.
+      `PRAGMA table_xinfo(${quoteSqliteIdent(table)})`,
     )
     .all();
 
   const columns = new Map<string, ColumnSnapshot>();
   const pkEntries: Array<{ pk: number; name: string }> = [];
   for (const row of colRows) {
+    // A virtual table's hidden columns are not part of its declaration.
+    if (row.hidden === 1) continue;
     columns.set(row.name, {
       name: row.name,
       type: normalizeSqliteAffinity(row.type),
       notNull: row.notnull !== 0,
       defaultSpec: parseSqliteDefault(row.dflt_value),
+      generated: row.hidden === 2 ? 'virtual' : row.hidden === 3 ? 'stored' : undefined,
     });
     if (row.pk > 0) {
       pkEntries.push({ pk: row.pk, name: row.name });
@@ -714,20 +1097,23 @@ function readSqliteSnapshot(client: SqliteDbClient, table: string): TableSnapsho
     .all();
 
   const indexes: IndexSnapshot[] = [];
+  const primaryKeyIndexes: IndexSnapshot[] = [];
   for (const idx of idxRows) {
-    if (idx.origin === 'pk') continue;
     const infoRows = client.sqlite
-      .prepare<[], { seqno: number; name: string | null }>(
-        `PRAGMA index_info(${quoteSqliteIdent(idx.name)})`,
+      .prepare<[], { seqno: number; name: string | null; coll: string; key: number }>(
+        `PRAGMA index_xinfo(${quoteSqliteIdent(idx.name)})`,
       )
-      .all();
+      .all()
+      .filter((r) => r.key === 1);
     infoRows.sort((a, b) => a.seqno - b.seqno);
-    indexes.push({
+    const snapshot: IndexSnapshot = {
       name: idx.origin === 'u' || idx.name.startsWith('sqlite_autoindex_') ? null : idx.name,
       unique: idx.unique !== 0,
       columns: infoRows.map((r) => r.name ?? '(expr)'),
       partial: idx.partial !== 0,
-    });
+      collations: infoRows.map((r) => r.coll.toUpperCase()),
+    };
+    (idx.origin === 'pk' ? primaryKeyIndexes : indexes).push(snapshot);
   }
 
   const fkRows = client.sqlite
@@ -764,9 +1150,19 @@ function readSqliteSnapshot(client: SqliteDbClient, table: string): TableSnapsho
     });
   }
 
-  const checks = masterRow.sql ? extractSqliteCheckNames(masterRow.sql) : new Set<string>();
+  const tokens = tokenizeSqlite(masterRow.sql ?? '');
 
-  return { columns, primaryKey, indexes, foreignKeys, checks };
+  return {
+    columns,
+    primaryKey,
+    indexes,
+    primaryKeyIndexes,
+    foreignKeys,
+    checks: extractSqliteCheckNames(tokens),
+    rowSecurity: false,
+    // A reserved word, so an unquoted occurrence is the clause itself.
+    autoIncrement: tokens.some((t) => isKeyword(t, 'AUTOINCREMENT')),
+  };
 }
 
 /**
@@ -774,13 +1170,26 @@ function readSqliteSnapshot(client: SqliteDbClient, table: string): TableSnapsho
  * the table in its migrated PostgreSQL or SQLite database, reporting every
  * difference without altering anything.
  *
- * Expression text of check constraints, partial index `WHERE` predicates, and
- * non-literal SQL defaults cannot be compared reliably across dialects or
- * database formatting, so only their presence is compared. Index sort order,
- * method and operator class are not compared, and on SQLite only named check
- * constraints are seen. Runtime-only
- * `$defaultFn` and `$onUpdateFn` hooks do not exist in the database and are
- * ignored.
+ * What the check does not compare (an empty result does not prove these):
+ *
+ * - The expression text of check constraints, partial index `WHERE`
+ *   predicates, generated columns and non-literal SQL defaults: only their
+ *   presence is compared.
+ * - Index expressions, sort order, method, operator class and included columns.
+ * - On SQLite, check constraints without a name.
+ * - Runtime-only `$defaultFn` and `$onUpdateFn` hooks.
+ * - Column types on SQLite beyond type affinity.
+ * - On SQLite, whether a primary key column is nullable.
+ * - The names of primary keys, foreign keys and SQLite unique constraints, and
+ *   whether a uniqueness is a constraint or a unique index.
+ * - Collations on PostgreSQL, and on SQLite those of columns and of non-unique
+ *   indexes that no unique index or primary key uses.
+ * - Identity sequence options, the values of an enum type, and the number of
+ *   dimensions or size of a PostgreSQL array.
+ * - Deferrability of constraints, SQLite `ON CONFLICT` clauses, `STRICT` and
+ *   `WITHOUT ROWID`.
+ * - Row level security policies and `FORCE ROW LEVEL SECURITY` (only whether it
+ *   is enabled), triggers, and exclusion constraints without an index.
  */
 export async function checkDeclaredTable(
   client: DbClient,
@@ -790,10 +1199,22 @@ export async function checkDeclaredTable(
     client.backend,
     declared,
   );
-  const actualSnapshot =
-    client.backend === 'postgres'
-      ? await readPgSnapshot(client, table, schema)
-      : readSqliteSnapshot(client, table);
+  let actualSnapshot: TableSnapshot | null;
+  if (client.backend === 'postgres') {
+    const enumSchemas = new Map<string, string>();
+    for (const col of pgGetTableConfig(declared.pg).columns) {
+      const enumSchema = declaredEnumSchema(col);
+      if (enumSchema !== undefined) enumSchemas.set(col.name, enumSchema);
+    }
+    const live = await readPgSnapshot(client, table, schema, enumSchemas);
+    actualSnapshot = live?.snapshot ?? null;
+    // A key into the current schema is shown without it, as declared.
+    for (const fk of [...declaredSnapshot.foreignKeys, ...(actualSnapshot?.foreignKeys ?? [])]) {
+      if (fk.targetSchema === live?.currentSchema) fk.targetSchema = undefined;
+    }
+  } else {
+    actualSnapshot = readSqliteSnapshot(client, table);
+  }
 
   if (!actualSnapshot) {
     return {

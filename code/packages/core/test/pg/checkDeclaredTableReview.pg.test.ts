@@ -14,6 +14,7 @@ import {
   text,
   timestamp,
   unique,
+  varchar,
 } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { checkDeclaredTable, type DeclaredTable, type PgDbClient } from '../../src/db/index.js';
@@ -228,6 +229,26 @@ describe.skipIf(!testDbUrl)('checkDeclaredTable review cases (PostgreSQL)', () =
     );
   });
 
+  it('compares the schema of an enum declared in one', async () => {
+    const other = `${schema.schemaName}_enum`;
+    const mood = pgSchema(other).enum('Mood', ['ok']);
+    const t = only(pgTable('t', { d: mood('d') }));
+    await client.pool.query(`CREATE SCHEMA "${other}"`);
+    try {
+      await same(
+        `CREATE TYPE "${other}"."Mood" AS ENUM ('ok'); CREATE TABLE t (d "${other}"."Mood")`,
+        t,
+      );
+      await differs(
+        `DROP TABLE t; CREATE TYPE "Mood" AS ENUM ('ok'); CREATE TABLE t (d "Mood")`,
+        t,
+        /"d" has type/,
+      );
+    } finally {
+      await client.pool.query(`DROP SCHEMA "${other}" CASCADE`);
+    }
+  });
+
   it('matches array defaults', async () => {
     await same(
       `CREATE TABLE t (a text[] DEFAULT ARRAY['a','b'], b integer[] DEFAULT ARRAY[-1, 2],
@@ -236,7 +257,7 @@ describe.skipIf(!testDbUrl)('checkDeclaredTable review cases (PostgreSQL)', () =
         pgTable('t', {
           a: text('a').array().default(['a', 'b']),
           b: integer('b').array().default([-1, 2]),
-          c: text('c').array().default(['x,]', "it's"]),
+          c: varchar('c').array().default(['x,]', "it's"]),
           d: text('d').array().default(['a', 'b c']),
         }),
       ),
@@ -244,7 +265,7 @@ describe.skipIf(!testDbUrl)('checkDeclaredTable review cases (PostgreSQL)', () =
     await client.pool.query('DROP TABLE t');
     await differs(
       `CREATE TABLE t (c varchar[] DEFAULT ARRAY['a','c'])`,
-      only(pgTable('t', { c: text('c').array().default(['a', 'b']) })),
+      only(pgTable('t', { c: varchar('c').array().default(['a', 'b']) })),
       /"c"/,
     );
   });
