@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a delayed click or focus as a debounced search, a `map` of group names passed to core's `mapRoles` as ad-hoc role mapping, or a `Map` of timers as an introspection TTL cache.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports custom PII redactors only when replacing personal data patterns or labels, not secrets, credentials, or file paths.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports pathname matching only for incoming request path dispatch, bootstrap config file I/O only for bootstrap or saved-settings files, and `tsvector` only in SQL or schema definitions.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports debounced search inputs only for non-zero delayed actions driven by a search input, custom scope checks only when granting or refusing a request by a caller's right, and ad-hoc group-to-role mapping only when code turns identity-provider groups into a role itself.

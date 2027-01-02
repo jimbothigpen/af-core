@@ -1249,6 +1249,20 @@ const SEARCH_VALUE_RE =
   /\b(?:search\w*|query\w*|searchTerm|searchQuery|filter\w*|keyword\w*|inputValue|debounced\w*|onSearch|runSearch|fetchSearch|doSearch)\b|(?:\.|target\.)value\b/i;
 const SEARCH_EFFECT_DEP_RE = /\b(?:search\w*|query\w*|q|term|keyword\w*|filter\w*|input\w*)\b/i;
 
+/** A callback that only clicks, focuses or scrolls to an element: no search runs. */
+function onlyActsOnElement(callback: ts.Node): boolean {
+  const t = getTs();
+  let acts = false;
+  let other = false;
+  walkNodes(callback, (child) => {
+    if (!t.isCallExpression(child)) return;
+    const name = t.isPropertyAccessExpression(child.expression) ? child.expression.name.text : '';
+    if (/^(?:click|focus|blur|scrollIntoView)$/.test(name)) acts = true;
+    else if (!/^(?:getElementById|querySelector)$/.test(name)) other = true;
+  });
+  return acts && !other;
+}
+
 function isDebouncedSearchTimeout(node: ts.Node): boolean {
   const t = getTs();
   if (!t.isCallExpression(node) || !/^(?:window\.|globalThis\.)?setTimeout$/.test(callee(node) ?? '')) return false;
@@ -1257,6 +1271,7 @@ function isDebouncedSearchTimeout(node: ts.Node): boolean {
   if (t.isNumericLiteral(delay) && Number(delay.text) <= 0) return false;
   if (t.isPrefixUnaryExpression(delay)) return false;
   if (!/search|query|filter|keyword/i.test(surroundingFunction(node))) return false;
+  if (onlyActsOnElement(cb)) return false;
   if (SEARCH_VALUE_RE.test(cb.getText())) return true;
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (t.isCallExpression(cur) && /^(?:React\.)?useEffect$/.test(callee(cur) ?? '')) {
@@ -1299,9 +1314,41 @@ function isCustomScopeCheck(node: ts.Node): boolean {
   return SCOPE_DECISION_RE.test(around);
 }
 
+const TIMER_TYPE_RE = /^(?:ReturnType<\s*typeof\s+(?:setTimeout|setInterval)\s*>|NodeJS\.(?:Timeout|Timer))$/;
+
+/** A `Map` whose values are timer handles, such as pending debounced writes. */
+function isTimerMap(node: ts.NewExpression): boolean {
+  const t = getTs();
+  let args = node.typeArguments;
+  const parent = node.parent;
+  if (!args && (t.isVariableDeclaration(parent) || t.isPropertyDeclaration(parent)) &&
+    parent.type && t.isTypeReferenceNode(parent.type)) args = parent.type.typeArguments;
+  return TIMER_TYPE_RE.test(args?.[1]?.getText() ?? '');
+}
+
 const GROUP_COLLECTION_RE = /(?:^|\.)groups$/i;
 const ROLE_CONTEXT_RE =
   /\brole\b|\broles\b|['"`](?:admin|editor|viewer|operator|owner|member|user)['"`]/i;
+
+/** True when the value goes into the groups argument of `mapRoles` from `@agent-fabric/core`. */
+function feedsCoreMapRoles(node: ts.Node): boolean {
+  const t = getTs();
+  const names = new Set<string>();
+  for (const statement of node.getSourceFile().statements) {
+    if (!t.isImportDeclaration(statement) || !/^@agent-fabric\/core(?:\/|$)/.test(stringText(statement.moduleSpecifier) ?? '')) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings) continue;
+    if (t.isNamespaceImport(bindings)) names.add(`${bindings.name.text}.mapRoles`);
+    else for (const item of bindings.elements) {
+      if ((item.propertyName ?? item.name).text === 'mapRoles') names.add(item.name.text);
+    }
+  }
+  for (let cur = node; cur.parent && !t.isFunctionLike(cur.parent); cur = cur.parent) {
+    const parent = cur.parent;
+    if (t.isCallExpression(parent) && parent.arguments[0] === cur && names.has(callee(parent) ?? '')) return true;
+  }
+  return false;
+}
 
 function isAdHocGroupToRoleMapping(node: ts.Node): boolean {
   const t = getTs();
@@ -1313,6 +1360,7 @@ function isAdHocGroupToRoleMapping(node: ts.Node): boolean {
   if (!/^(?:map|flatMap|reduce|includes|some)$/.test(method)) return false;
   if (!GROUP_COLLECTION_RE.test(node.expression.expression.getText())) return false;
   if (ROLE_CONTEXT_RE.test(node.getText())) return true;
+  if (/^(?:map|flatMap)$/.test(method) && feedsCoreMapRoles(node)) return false;
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (t.isIfStatement(cur) || t.isConditionalExpression(cur) || t.isReturnStatement(cur) || t.isVariableDeclaration(cur)) {
       if (ROLE_CONTEXT_RE.test(cur.getText())) return true;
@@ -1772,7 +1820,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom introspection TTL caches': nodes((node) =>
     /introspect/i.test(surroundingFunction(node)) &&
     getTs().isNewExpression(node) &&
-    callee(node) === 'Map'),
+    callee(node) === 'Map' &&
+    !isTimerMap(node)),
   'ad-hoc group-to-role mapping': nodes(isAdHocGroupToRoleMapping),
   'custom Origin/Referer checks': headerContext(/^(?:origin|referer)$/i),
 };
