@@ -1830,3 +1830,83 @@ describe('a regex that redacts text is not actor handling', () => {
     ]) expect(actorState(source), source).toBe('own');
   });
 });
+
+describe('db-table-shape: hand-written pgTable / sqliteTable copies across files', () => {
+  const tableShape = catalogue.find((item) => item.id === 'db-table-shape')!;
+
+  const run = (files: Record<string, string>, alignment: object = {}) => {
+    const report = checkAlignment(service({ ...files, ...config(alignment) }), [tableShape]);
+    const item = report.entries[0]!;
+    return { report, item };
+  };
+
+  it('reports both files at the matching call and mentions defineTable from @agent-fabric/core/db', () => {
+    const { report, item } = run({
+      'src/schema.pg.ts': '// pg\nexport const users = pgTable("users", {});',
+      'src/schema.sqlite.ts': '// sqlite\n// line 2\nexport const users = sqliteTable("users", {});',
+    });
+    expect(item.state).toBe('own');
+    expect(item.own.map((f) => `${f.file}:${f.line}`)).toEqual([
+      'src/schema.pg.ts:2',
+      'src/schema.sqlite.ts:3',
+    ]);
+    const message = report.errors.join('\n');
+    expect(message).toContain('defineTable');
+    expect(message).toContain('@agent-fabric/core/db');
+  });
+
+  it('does not report one-dialect tables or different table names across files', () => {
+    expect(run({
+      'src/schema.pg.ts': 'export const pgOnly = pgTable("pg_only", {});',
+    }).item.state).toBe('not-applicable');
+
+    expect(run({
+      'src/schema.sqlite.ts': 'export const sqliteOnly = sqliteTable("sqlite_only", {});',
+    }).item.state).toBe('not-applicable');
+
+    expect(run({
+      'src/schema.pg.ts': 'export const a = pgTable("pg_only", {});',
+      'src/schema.sqlite.ts': 'export const b = sqliteTable("sqlite_only", {});',
+    }).item.state).toBe('not-applicable');
+  });
+
+  it('resolves table names given as a const', () => {
+    const { item } = run({
+      'src/schema.pg.ts': 'const TABLE_NAME = "items";\nexport const items = pgTable(TABLE_NAME, {});',
+      'src/schema.sqlite.ts': 'const NAME = "items";\nexport const items = sqliteTable(NAME, {});',
+    });
+    expect(item.state).toBe('own');
+    expect(item.own.map((f) => `${f.file}:${f.line}`)).toEqual([
+      'src/schema.pg.ts:2',
+      'src/schema.sqlite.ts:2',
+    ]);
+  });
+
+  it('keeps skipped files skipped', () => {
+    const { item } = run({
+      'src/schema.pg.ts': 'export const users = pgTable("users", {});',
+      'test/schema.sqlite.ts': 'export const users = sqliteTable("users", {});',
+    });
+    expect(item.state).toBe('not-applicable');
+  });
+
+  it('passes when an approved exception covers both files', () => {
+    const { report, item } = run(
+      {
+        'src/schema.pg.ts': 'export const users = pgTable("users", {});',
+        'src/schema.sqlite.ts': 'export const users = sqliteTable("users", {});',
+      },
+      { exceptions: [{ id: 'db-table-shape', ...approved, files: ['src/schema.pg.ts', 'src/schema.sqlite.ts'] }] },
+    );
+    expect(report.errors).toEqual([]);
+    expect(item.state).toBe('excepted');
+  });
+
+  it('keeps same-file behaviour unchanged', () => {
+    const { item } = run({
+      'src/schema.ts': '// header\nconst a = pgTable("x", {});\nconst b = sqliteTable("x", {});',
+    });
+    expect(item.state).toBe('own');
+    expect(item.own.map((f) => `${f.file}:${f.line}`)).toEqual(['src/schema.ts:2']);
+  });
+});
