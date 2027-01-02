@@ -12,7 +12,7 @@ import {
   type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getEnvBool, getEnvOrFile } from '../config/env.js';
-import { assertLocalStateAllowed } from '../config/localState.js';
+import { warnLocalStateInProduction } from '../config/localState.js';
 
 export interface BlobStorageHealth {
   backend: 'local' | 's3';
@@ -126,7 +126,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   private readonly env: NodeJS.ProcessEnv;
   private readonly missing: readonly string[];
 
-  /** `env` decides whether local storage may be used; `missing` names the S3 settings in the refusal. */
+  /** `env` decides whether local storage warns in production; `missing` names the S3 settings that replace it. */
   constructor(baseDir?: string, options: { env?: NodeJS.ProcessEnv; missing?: readonly string[] } = {}) {
     this.env = options.env ?? process.env;
     this.missing = options.missing ?? ['S3_ENABLED=true', 'S3_ENDPOINT', 'S3_BUCKET'];
@@ -135,9 +135,12 @@ export class LocalStorageProvider implements BlobStorageProvider {
     );
   }
 
-  /** Refused in production at first use, so a service that stores no blobs still starts. */
-  private assertUsable(): void {
-    assertLocalStateAllowed(this.env, `Blobs would go to local storage. Set ${this.missing.join(', ')}.`);
+  /** Warned about in production at first use, so a service that stores no blobs does not warn. */
+  private warnUsable(): void {
+    warnLocalStateInProduction(this.env, {
+      state: 'local blob storage',
+      instead: `set ${this.missing.join(', ')}`,
+    });
   }
 
   /**
@@ -168,7 +171,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async putObject(key: string, body: Buffer): Promise<string> {
-    this.assertUsable();
+    this.warnUsable();
     const target = this.resolvePath(key);
     const dir = path.dirname(target);
     fs.mkdirSync(dir, { recursive: true });
@@ -188,7 +191,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async getObject(key: string): Promise<Buffer | null> {
-    this.assertUsable();
+    this.warnUsable();
     const target = this.resolvePath(key);
     try {
       return fs.readFileSync(target);
@@ -203,7 +206,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   async putObjectStream(key: string, stream: Readable): Promise<string> {
     let tmpPath: string | undefined;
     try {
-      this.assertUsable();
+      this.warnUsable();
       const target = this.resolvePath(key);
       const dir = path.dirname(target);
       fs.mkdirSync(dir, { recursive: true });
@@ -225,7 +228,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async getObjectStream(key: string): Promise<Readable | null> {
-    this.assertUsable();
+    this.warnUsable();
     const target = this.resolvePath(key);
     let fd: number;
     try {
@@ -254,7 +257,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   }
 
   async deleteObject(key: string): Promise<void> {
-    this.assertUsable();
+    this.warnUsable();
     const target = this.resolvePath(key);
     try {
       fs.unlinkSync(target);
@@ -269,7 +272,7 @@ export class LocalStorageProvider implements BlobStorageProvider {
   async healthCheck(): Promise<BlobStorageHealth> {
     const start = Date.now();
     try {
-      this.assertUsable();
+      this.warnUsable();
       fs.mkdirSync(this.baseDir, { recursive: true });
       return {
         backend: 'local',
@@ -433,7 +436,7 @@ export class S3StorageProvider implements BlobStorageProvider {
  * and bucket. Throws when S3 is enabled without endpoint or bucket unless
  * `onIncompleteS3: 'local'` is passed, and returns {@link LocalStorageProvider}
  * when S3 is disabled (or on `'local'` fallback). With `NODE_ENV=production`
- * that provider refuses every use, naming the S3 settings.
+ * that provider warns at first use that the blobs are lost with the container.
  */
 export function createBlobStorage(options: CreateBlobStorageOptions = {}): BlobStorageProvider {
   const cfg = options.s3 ?? resolveS3StorageConfig(options.env);

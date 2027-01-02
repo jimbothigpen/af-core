@@ -72,7 +72,7 @@ Use core's logger. Emit one JSON line per event with service, version, and reque
 
 ## 11. CI
 
-Keep `.github/workflows/ci.yml` from the template unchanged. Extra `.yml`/`.yaml` workflows beside it (for example `release.yml`) are allowed without a rule-11 exception; changing or removing `ci.yml` needs one.
+Keep `.github/workflows/ci.yml` from the template unchanged when the repository root is a Node service (has `package.json`). A repository root without `package.json` must have `.github/workflows/ci.yml`, but its content may differ from the template, which runs `npm` at that root. Extra `.yml`/`.yaml` workflows beside it (for example `release.yml`) are allowed without a rule-11 exception; changing or removing `ci.yml` needs one when the template applies.
 
 ## 12. Other languages and headless services
 
@@ -86,6 +86,36 @@ API first: every action and setting has a described address that accepts an API 
 - Web-framework server actions (`"use server"`) are not an API and are forbidden.
 - Setting `UI_ENABLED=false` switches off the web interface while keeping `/api/*` and `/.well-known/*` active.
 
+## Agents and protocol addresses
+
+Every service serves, with core's handlers:
+
+| id | Address | `createServiceAgents` | Taken from core directly |
+| --- | --- | --- | --- |
+| `settingsAgent` | `/api/assistant/*` | `assistant` | `createAssistantEntryRoutes`, `createAssistantRoutes` or `createAssistantHandlers` (`core/agent`) |
+| `dataAgent` | `/api/assistant/*` | `assistant` | `createAssistantEntryRoutes`, `createDataAgentRoutes` or `createDataAgentHandlers` (`core/agent`) |
+| `chatCompletions` | `/api/v1/chat/completions` | `chatCompletions` | `createChatCompletionsHandler` (`core/protocol`) |
+| `models` | `/api/v1/models` | `models` | `createModelsHandler` (`core/protocol`) |
+| `agui` | `/api/ag-ui` | `agui` | `createAgUiHandler` (`core/protocol`) |
+| `a2a` | `/api/a2a` | `a2a` | `createA2aHandler` (`core/a2a`) |
+| `agentCard` | `/.well-known/agent-card.json` | `agentCard` | `createAgentCardHandler` (`core/a2a`) |
+
+The default `af-verify` check `agent-surfaces` fails a service that lacks one. It applies to the same services as `settings-sections`: those that depend on core and have a web interface. An import is not enough: the Next route file that answers the address has to use the handler in every request method it exports, directly or through local modules. With an own start program (`walk.start`), the program has to name the address and call the handler, or take it from `createServiceAgents`. The check reads source only. It does not look for the Assistant page, for `/api/assistant/actions/*` or `/api/assistant/proposals/*`, or for `/api/ag-ui/{mode}`.
+
+Only an exception approved by the operator leaves one out; `alignment.noPlace` does not. An exception for something that is not missing fails.
+
+```json
+{
+  "agentSurfaces": {
+    "exceptions": [
+      { "id": "agui", "reason": "why this service has none", "approvedBy": "who approved it, and when" }
+    ]
+  }
+}
+```
+
+In af-keys no agent tool may create keys or change rights. Core's data agent refuses a tool whose right is in the `config`, `keys`, `rights` or `admin` area. It judges the right only, so af-keys must not give a tool that creates keys or changes rights a right of another area. `agent-surfaces` does not check the tools.
+
 ## Check
 
 `af-verify --strict-repo <serviceDir>` names each place that breaks rules 1 to 4, 9 and 11, with the rule number, file, present and wanted value. It reads files only; the template files it compares with are packed into `@agent-fabric/verify` at build.
@@ -93,10 +123,10 @@ API first: every action and setting has a described address that accepts an API 
 
 - Rule 1 also compares `eslint.config.mjs` with the template's.
 - Rule 4 reads `Dockerfile`: the final stage and the stages it starts from.
-- A service needs no persistent disk: the default `af-verify` check `local-state` fails on a `VOLUME` line in any of its Dockerfiles. See [no persistent disk](upgrade-no-persistent-disk.md).
+- A service needs no required volume: production supports SQLite and local blobs, and an optional deployment mount at `${DATA_DIR}/data` retains those files. PostgreSQL and Redis are optional for a single replica; HA requires both. The default `af-verify` check `local-state` rejects only Dockerfile `VOLUME` declarations, not optional deployment mounts or the ignored `AF_TEST_ALLOW_LOCAL_STATE` flag. Services upgrading to 0.4.28 must remove their own production SQLite guards. See [optional persistent disk](upgrade-no-persistent-disk.md).
 - Every service that depends on core offers every standard model role in settings, web interface or not, even when it has no use for it: the default `af-verify` check `model-roles` fails when one is not declared. `defineModelRoles` always includes them; `defineRoleCatalogue` and `defineServiceRoles` lists must name all of them, or an approved exception goes into `af-verify.json` under `modelRoles.exceptions`.
 - Rule 9 reads the addresses of Next.js routes (accepting `/api/a2a` and `/api/user/preferences` as core-owned routes). It also finds other names for core's addresses (such as `/api/api-keys` or `/api/healthz`) written in source files; tests are not read. Plural nouns are judged by spelling, and only in Next.js routes.
-- A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image of rule 4 are not checked (rule 12).
+- A service without `package.json` is in another language: rules 2 and 3, the `.mjs` configuration files and the Node image layout of rule 4 (`FROM` the Node image, `USER node`, `EXPOSE 3000` and `HEALTHCHECK` on `/api/health`; the OCI labels still apply) are not checked (rule 12). In a mixed-language repository with `--repo-root`, a Dockerfile at a non-Node repository root gets the same treatment, while a Node stage in it still uses the template's Node image and a Dockerfile of the Node service in the code root keeps all Node rules.
 
 An exception approved by the operator goes into `af-verify.json`, in the form of the alignment exceptions. The id is `rule-<n>`; `files` lists paths or `dir/*` and covers only findings of that rule in those files. A path without a finding is an error.
 

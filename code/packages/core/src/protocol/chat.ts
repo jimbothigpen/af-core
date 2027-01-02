@@ -44,6 +44,8 @@ export interface ChatCompletionResult {
   /** The whole answer, as the client shall receive it. */
   text: string;
   sources?: readonly ChatSource[];
+  /** The model's tokens for this turn; without it `usage` is estimated from the request's messages and `text`. */
+  usage?: { promptTokens: number; completionTokens: number; totalTokens: number };
 }
 
 /** A piece of a streamed answer. */
@@ -103,6 +105,14 @@ function parseInput(raw: unknown, defaultModel: string): ChatCompletionInput | s
 
 const tokens = (length: number): number => Math.ceil(length / 4);
 
+function estimateUsage(input: ChatCompletionInput, text: string): NonNullable<ChatCompletionResult['usage']> {
+  const sent = input.history.reduce((sum, turn) => sum + turn.content.length,
+    input.systemInstructions.length + input.followUp.length);
+  const promptTokens = tokens(sent);
+  const completionTokens = tokens(text.length);
+  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+}
+
 /** `POST /api/v1/chat/completions` (OpenAI-compatible, with `sources` and `format`). */
 export function createChatCompletionsHandler<A extends ProtocolActor = ProtocolActor>(
   options: ChatCompletionsHandlerOptions<A>,
@@ -124,6 +134,7 @@ export function createChatCompletionsHandler<A extends ProtocolActor = ProtocolA
 
       if (!input.stream) {
         const result = await options.complete(input, context);
+        const usage = result.usage ?? estimateUsage(input, result.text);
         await call.finish(true, 200);
         return json({
           id,
@@ -132,9 +143,9 @@ export function createChatCompletionsHandler<A extends ProtocolActor = ProtocolA
           model,
           choices: [{ index: 0, message: { role: 'assistant', content: result.text }, finish_reason: 'stop' }],
           usage: {
-            prompt_tokens: tokens(input.followUp.length),
-            completion_tokens: tokens(result.text.length),
-            total_tokens: tokens(input.followUp.length + result.text.length),
+            prompt_tokens: usage.promptTokens,
+            completion_tokens: usage.completionTokens,
+            total_tokens: usage.totalTokens,
           },
           sources: (result.sources ?? []).map(({ title, url }) => ({ title, url })),
         });

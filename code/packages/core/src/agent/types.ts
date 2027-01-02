@@ -5,6 +5,7 @@
  * orchestration is intentionally out of scope and belongs to `af-orch`.
  */
 
+import type { AgentPiiGuard } from './piiRun.js';
 import type { z } from 'zod';
 import type { ErrorLogger } from '../ops/errors.js';
 import type {
@@ -14,6 +15,18 @@ import type {
   ChatToolDefinition,
   TokenUsage,
 } from '../ai/client.js';
+
+/**
+ * The signed-in person a tool runs for, with the rights they hold. It comes from the
+ * caller's authentication, never from the model.
+ */
+export interface AgentToolActor {
+  /** Stable identity of the person; absent when their authentication gives none. */
+  subject?: string;
+  roles: readonly string[];
+  scopes: readonly string[];
+  grants: readonly string[];
+}
 
 /** Runtime context handed to a local tool executor. */
 export interface AgentToolContext {
@@ -25,6 +38,11 @@ export interface AgentToolContext {
   toolCallId: string;
   /** Tenant scope for the run; defaults to `'default'`. */
   tenantId: string;
+  /**
+   * Who the call is for: in a chat the person asking, for a confirmed action the
+   * person confirming. Absent when the runner was given no `actor`.
+   */
+  actor?: AgentToolActor;
 }
 
 /**
@@ -40,6 +58,13 @@ export interface AgentTool<Schema extends z.ZodType = z.ZodType> {
   /** Optional pre-built JSON Schema sent directly to the model instead of converting `inputSchema`. */
   parametersJsonSchema?: Record<string, unknown>;
   readOnly?: boolean;
+  /**
+   * Right this tool needs, as `<service>:<area>:<verb>` (see `@agent-fabric/core/contract`).
+   * The built-in data agent uses it to offer a tool only to actors whose rights cover it.
+   */
+  right?: string;
+  /** Marks a tool that destroys data even when its right verb is not `delete`. */
+  destructive?: boolean;
   // Bivariant parameter position so `AgentTool<SpecificSchema>` is assignable to
   // `AgentTool` (which defaults to `z.ZodType`) without losing author-time types.
   execute: {
@@ -248,8 +273,17 @@ export interface AgentRunnerConfig {
   modelRole: string;
   /** Tenant scope for the run; defaults to `'default'`. */
   tenantId?: string;
+  /** The signed-in person the run works for; handed to every tool as `context.actor`. */
+  actor?: Partial<AgentToolActor>;
   /** Maps a role to a `ChatModel` (typically a `FallbackLLM`). */
   resolveModel: AgentModelResolver;
+  /**
+   * Guard of the role `pii_guard` (see `piiGuardFromRoles`), asked at the start of
+   * each run. The model then sees placeholders for personal data; tool arguments,
+   * the reply and the run result hold the real values. The mapping lives for the
+   * one run only.
+   */
+  piiGuard?: AgentPiiGuard | (() => AgentPiiGuard | undefined);
   /** Base system prompt. */
   systemPrompt?: string;
   /** SEP-2640 skills injected into the system prompt. */

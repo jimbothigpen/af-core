@@ -79,6 +79,8 @@ export interface LoggerOptions {
   sink?: (line: string) => void;
   /** Clock injection for deterministic timestamps. */
   now?: () => Date;
+  /** Redact records as {@link SecretDetectionOptions.keepIds} describes. Defaults to `false`. */
+  keepIds?: boolean;
 }
 
 export interface LogRecord {
@@ -139,6 +141,9 @@ const START = String.raw`(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))`;
  */
 const generated = (body: string) =>
   body.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 16 || (part.length >= 8 && /[A-Z0-9]/.test(part)));
+
+/** Stands in for a pattern that the chosen options switch off. */
+const NEVER = /(?!)/g;
 
 const PEM_LABEL = '[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----';
 /** Header to footer; without a footer, redact through the end of the text. */
@@ -235,6 +240,13 @@ export interface StripInternalPathsOptions {
 
 export interface SecretDetectionOptions {
   strict?: boolean;
+  /**
+   * Keep ordinary ids: every `Bearer` value and `Basic` credential is removed,
+   * whatever its length, and values are not judged by their length or prefix, so a key or token that
+   * nothing around it names as a secret stays. PEM private keys, URL passwords
+   * and labelled secrets are still removed. Overrides `strict`.
+   */
+  keepIds?: boolean;
 }
 
 export interface RedactingTransformOptions extends SecretDetectionOptions {
@@ -246,7 +258,31 @@ export interface RedactingTransformOptions extends SecretDetectionOptions {
   maxBufferBytes?: number;
 }
 
-function applyRedactions(text: string, findings?: SecretFinding[]): string {
+/** What ends a credential in free text: white space, a quote, a backslash, a bracket, `,` or `;`. */
+const CREDENTIAL = String.raw`[^\s"'\x60,;\\<>()[\]{}]+`;
+
+/**
+ * Any `Bearer` value, also where the word is part of a longer one (`x-Bearer abc`).
+ */
+const ANY_BEARER = new RegExp(`(Bearer)(\\s+(?:[^\\s"']*Bearer\\s+)*["']?)${CREDENTIAL}`, 'gi');
+
+/** `Basic` and what follows it; the first group is set where an `Authorization` header names it. */
+const ANY_BASIC = new RegExp(
+  `(Authorization\\\\?["']?\\s*[:=]\\s*\\\\?["']?)?(Basic)(\\s+(?:[^\\s"']*Basic\\s+)*["']?)(?!Bearer\\s)(${CREDENTIAL})`,
+  'gi',
+);
+
+/**
+ * True for base64 of `user:password` (RFC 7617: a colon and no control
+ * characters). `Basic` is an ordinary word, so what follows it in prose stays.
+ */
+function isBasicCredential(value: string): boolean {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.includes(':') && !bytes.some((byte) => byte < 32 || byte === 127);
+}
+
+function applyRedactions(text: string, options: SecretDetectionOptions, findings?: SecretFinding[]): string {
   const record = (kind: SecretKind, index: number, length: number): void => {
     if (findings) findings.push({ kind, index, length });
   };
@@ -260,20 +296,31 @@ function applyRedactions(text: string, findings?: SecretFinding[]): string {
       record('url-password', offset + prefix.length, pass.length);
       return `${prefix}${REDACTED}${at}`;
     })
-    .replace(AUTH_BEARER, (_all, header: string, word: string, token: string, offset: number) => {
+    .replace(options.keepIds ? ANY_BASIC : NEVER, (all, header: string | undefined, word: string, gap: string, value: string, offset: number) => {
+      const credential = value.replace(/\.+$/, '');
+      if (!header && !isBasicCredential(credential)) return all;
+      record('header', offset, all.length);
+      return `${header ?? ''}${word} ${/["']$/.exec(gap)?.[0] ?? ''}${REDACTED}${value.slice(credential.length)}`;
+    })
+    .replace(options.keepIds ? ANY_BEARER : NEVER, (all, word: string, gap: string, offset: number) => {
+      record('bearer', offset, all.length);
+      // The gap holds repeated words and an opening quote; only the quote is kept.
+      return `${word} ${/["']$/.exec(gap)?.[0] ?? ''}${REDACTED}`;
+    })
+    .replace(options.keepIds ? NEVER : AUTH_BEARER, (_all, header: string, word: string, token: string, offset: number) => {
       record('bearer', offset + header.length, word.length + 1 + token.length);
       return `${header}${word} ${REDACTED}`;
     })
-    .replace(BEARER, (all, word: string, offset: number) => {
+    .replace(options.keepIds ? NEVER : BEARER, (all, word: string, offset: number) => {
       record('bearer', offset, all.length);
       return `${word} ${REDACTED}`;
     })
-    .replace(PREFIXED, (all, body: string, offset: number) => {
+    .replace(options.keepIds ? NEVER : PREFIXED, (all, body: string, offset: number) => {
       if (!generated(body)) return all;
       record('prefixed-key', offset, all.length);
       return REDACTED;
     })
-    .replace(WHOLE, (all, offset: number) => {
+    .replace(options.keepIds ? NEVER : WHOLE, (all, offset: number) => {
       record('token', offset, all.length);
       return REDACTED;
     })
@@ -322,8 +369,8 @@ function applyStrictRedactions(text: string, findings?: SecretFinding[]): string
 }
 
 export function redactText(text: string, options: SecretDetectionOptions = {}): string {
-  const redacted = applyRedactions(text);
-  return options.strict ? applyStrictRedactions(redacted) : redacted;
+  const redacted = applyRedactions(text, options);
+  return options.strict && !options.keepIds ? applyStrictRedactions(redacted) : redacted;
 }
 
 /** Alias of {@link redactText} kept for backwards compatibility. */
@@ -340,8 +387,8 @@ export function containsSecret(text: string, options: SecretDetectionOptions = {
  */
 export function scanTextForSecrets(text: string, options: SecretDetectionOptions = {}): SecretScanResult {
   const findings: SecretFinding[] = [];
-  const baseline = applyRedactions(text, findings);
-  const redacted = options.strict ? applyStrictRedactions(baseline, findings) : baseline;
+  const baseline = applyRedactions(text, options, findings);
+  const redacted = options.strict && !options.keepIds ? applyStrictRedactions(baseline, findings) : baseline;
   return {
     hasSecrets: findings.length > 0,
     findings,
@@ -455,10 +502,33 @@ export function createRedactingTransform(options: RedactingTransformOptions = {}
 }
 
 /**
+ * A failed query's message carries the SQL and, on the following lines, its
+ * parameters. Parameters may hold line breaks, so nothing after the marker is
+ * kept, stack frames included.
+ */
+const FAILED_QUERY = /Failed query:[\s\S]*/;
+
+function redactString(text: string, options: SecretDetectionOptions): string {
+  return redactText(text.replace(FAILED_QUERY, `Failed query: ${REDACTED}`), options);
+}
+
+/**
+ * The shape of a query error such as Drizzle's. Never `instanceof`: a bundled
+ * app can hold several copies of the class.
+ */
+function isQueryShape(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null) return false;
+  const { query, params } = value as { query?: unknown; params?: unknown };
+  return typeof query === 'string' && Array.isArray(params);
+}
+
+/**
  * Deeply redacts sensitive keys and secret-looking values.
  *
  * Handles cycles (`'[Circular]'`), `BigInt` values, `Error` instances, `Date`s,
- * and plain arrays/objects. The input is never mutated.
+ * and plain arrays/objects. The input is never mutated. The SQL and parameters
+ * of a failed query are removed: text from `Failed query:` on, and the `query`
+ * and `params` of any object that has a string `query` and an array `params`.
  */
 export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectionOptions | WeakSet<object> = {}, seen: WeakSet<object> = new WeakSet()): T {
   const options = optionsOrSeen instanceof WeakSet ? {} : optionsOrSeen;
@@ -467,14 +537,14 @@ export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectio
     return String(input) as unknown as T;
   }
   if (typeof input === 'string') {
-    return looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactText(input, options) as unknown as T);
+    return !options.keepIds && looksLikeSecret(input) ? (REDACTED as unknown as T) : (redactString(input, options) as unknown as T);
   }
   if (input instanceof Date) return input;
   if (input instanceof Error) {
     return {
       name: input.name,
-      message: redactText(input.message, options),
-      ...(input.stack ? { stack: redactText(input.stack, options) } : {}),
+      message: redactString(input.message, options),
+      ...(input.stack ? { stack: redactString(input.stack, options) } : {}),
     } as unknown as T;
   }
   if (Array.isArray(input)) {
@@ -484,12 +554,13 @@ export function redactSensitiveFields<T>(input: T, optionsOrSeen: SecretDetectio
     seen.delete(input);
     return out as unknown as T;
   }
-  if (isPlainObject(input)) {
+  const queryShape = isQueryShape(input);
+  if (queryShape || isPlainObject(input)) {
     if (seen.has(input)) return '[Circular]' as unknown as T;
     seen.add(input);
     const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(input)) {
-      out[key] = isSensitiveKey(key) ? REDACTED : redactSensitiveFields(value, options, seen);
+    for (const [key, value] of Object.entries(input as object)) {
+      out[key] = isSensitiveKey(key) || (queryShape && (key === 'query' || key === 'params')) ? REDACTED : redactSensitiveFields(value, options, seen);
     }
     seen.delete(input);
     return out as T;
@@ -523,7 +594,7 @@ export function createLogger(service: string, options: LoggerOptions = {}): Logg
         msg,
         ...extra,
       };
-      sink(JSON.stringify(redactSensitiveFields(record)));
+      sink(JSON.stringify(redactSensitiveFields(record, { keepIds: options.keepIds })));
     };
 
     const logger: Logger = {

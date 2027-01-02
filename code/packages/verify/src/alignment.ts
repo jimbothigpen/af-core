@@ -3,7 +3,8 @@
  *
  * Each entry gets one state: used (imported), own version (something of its
  * `replaces` is in the service; needs an exception the operator approved), no
- * place (a reason in `af-verify.json`) or, for Go and Python code, same rules.
+ * place (a reason in `af-verify.json`, only for an id on core's reviewed
+ * allow-list and only under that id's condition) or, for Go and Python code, same rules.
  * Anything else is an error, so an entry a newer core adds has to be answered.
  *
  * The catalogue is taken from the `@agent-fabric/core` the service has
@@ -18,6 +19,7 @@ import type * as ts from 'typescript';
 import { signsOwnSessionCookies } from './adapters.js';
 import { isSystemEnvName, loadProcesses } from './contract.js';
 import type { CheckFn, CheckResult } from './exec.js';
+import { NO_PLACE_ALLOW, NO_PLACE_CONDITIONS, type NoPlaceFacts } from './noPlaceAllow.js';
 import { startArgs } from './walkStart.js';
 
 /** One entry of `catalogue` in `@agent-fabric/core/contract`. */
@@ -34,7 +36,7 @@ export interface CatalogueEntry {
   includedIn?: readonly string[];
 }
 
-export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'unanswered';
+export type AlignmentState = 'used' | 'own' | 'excepted' | 'no-place' | 'same-rules' | 'not-applicable' | 'unanswered';
 
 export interface AlignmentFinding {
   replaces: string;
@@ -47,7 +49,7 @@ export interface AlignmentItem {
   area: string;
   required: boolean;
   state: AlignmentState;
-  /** Where the entry is imported. */
+  /** Where the entry is imported, or configured. */
   used: string[];
   /** Where an own version was found. */
   own: AlignmentFinding[];
@@ -72,6 +74,8 @@ export interface AlignmentReport {
 export interface AlignmentCheckOptions {
   /** Write the report as JSON to this file. */
   reportFile?: string;
+  /** Ids that may be answered with `alignment.noPlace`. Defaults to core's reviewed list. */
+  noPlaceAllow?: readonly string[];
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage', '.venv', 'venv', '__pycache__']);
@@ -79,7 +83,10 @@ const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
 /** Code that is not the running service. It counts as use only for `TEST_AREA` and `SCRIPT_AREAS`. */
 export const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 export const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
+const MIGRATION_PATH_RE = /(?:^|\/)(?:migrations\/|migrate\.ts$)/;
 const TEST_AREA = 'testing';
+/** Non-testing-area entries whose use in test files still counts (e.g. validating against core's catalogue). */
+const TEST_ALLOWED_IDS = new Set(['capability-catalogue']);
 /** Areas whose parts are meant for build scripts too. */
 const SCRIPT_AREAS = new Set(['ui', TEST_AREA]);
 const SAME_RULES_EXTENSIONS = new Set(['.go', '.py']);
@@ -177,10 +184,36 @@ function membersOf(binding: ts.BindingName, scope: ts.Node): Array<{ name: strin
   return found;
 }
 
-/** Runtime imports of one file; type-only imports load nothing. */
+/** True when an identifier only names a declaration, a property or a label, so it reads nothing. */
+function onlyNames(node: ts.Identifier): boolean {
+  const t = getTs();
+  const parent = node.parent;
+  if (t.isImportSpecifier(parent) || t.isImportClause(parent) || t.isNamespaceImport(parent) ||
+    t.isImportEqualsDeclaration(parent) || t.isBindingElement(parent)) return true;
+  if (t.isExportSpecifier(parent)) return (parent.propertyName ?? parent.name) !== node;
+  if (t.isQualifiedName(parent)) return parent.right === node;
+  if (t.isBreakStatement(parent) || t.isContinueStatement(parent) || t.isLabeledStatement(parent)) return true;
+  if ('name' in parent && (parent as ts.NamedDeclaration).name === node) {
+    return !t.isShorthandPropertyAssignment(parent);
+  }
+  return false;
+}
+
+/** The local names a file reads; an import of a name it never reads is dead code. */
+function readNames(ast: ts.SourceFile): Set<string> {
+  const t = getTs();
+  const found = new Set<string>();
+  walkNodes(ast, (node) => {
+    if (t.isIdentifier(node) && !onlyNames(node)) found.add(node.text);
+  });
+  return found;
+}
+
+/** Runtime imports of one file; type-only imports load nothing, and neither do imports nothing reads. */
 export function importsOf({ ast }: Source): Imported[] {
   const t = getTs();
   const found: Imported[] = [];
+  const read = readNames(ast);
   walkNodes(ast, (node) => {
     const add = (module: string, name: string | undefined, at: ts.Node = node): void => {
       found.push({ module, ...(name === undefined ? {} : { name }), line: lineOf(at) });
@@ -194,7 +227,9 @@ export function importsOf({ ast }: Source): Imported[] {
         const values = bindings.elements.filter((element) => !element.isTypeOnly);
         if (values.length === 0 && bindings.elements.length > 0 && !clause.name) return;
         add(module, undefined);
-        for (const element of values) add(module, (element.propertyName ?? element.name).text);
+        for (const element of values) {
+          if (read.has(element.name.text)) add(module, (element.propertyName ?? element.name).text);
+        }
       } else {
         add(module, undefined);
         if (bindings) for (const member of membersOf(bindings.name, ast)) add(module, member.name, member.node);
@@ -267,9 +302,9 @@ function packages(names: readonly string[], name?: string): Detector {
 }
 
 /** Text of a string or template, without the holes. */
-function stringText(node: ts.Node): string | undefined {
+function stringText(node: ts.Node, hole = '?'): string | undefined {
   const t = getTs();
-  if (t.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join('?');
+  if (t.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(hole);
   return literalText(node);
 }
 
@@ -341,6 +376,12 @@ function holderName(node: ts.Node): string {
     }
   }
   return '';
+}
+
+function functionLikeName(node: ts.Node): string {
+  const t = getTs();
+  if (!t.isFunctionLike(node)) return '';
+  return node.name?.getText() ?? (t.isArrowFunction(node) || t.isFunctionExpression(node) ? holderName(node) : '');
 }
 
 /**
@@ -424,6 +465,44 @@ const loginSigns: readonly Detector[] = [
   strings(/\/login/),
   ...['name', 'autoComplete'].map((name) => jsx(/^input$/, { name, value: 'username' })),
 ];
+
+// ── hand-written MCP calls ─────────────────────────────────────────────────
+
+/** An MCP tool method by itself, or inside the text of a JSON-RPC message. */
+const MCP_METHOD_RE = /^tools\/(?:list|call)$|"method"\s*:\s*"tools\/(?:list|call)"/;
+/** Names of functions that send; those that register, test or log a method do not. */
+const SENDER_RE = /^(?!(?:is|has|on|handle|set|register|assert|check|should|match|log)(?![a-z]))(?!.*Handler$).*(?:rpc|send|request|call|invoke|post|fetch|write)/i;
+
+/** True when the expression can be an MCP tool method, also through a `const` or a choice. */
+function isMcpMethod(value: ts.Expression): boolean {
+  const t = getTs();
+  if (t.isParenthesizedExpression(value) || t.isAsExpression(value) || t.isSatisfiesExpression(value) ||
+    t.isNonNullExpression(value)) return isMcpMethod(value.expression);
+  if (t.isConditionalExpression(value)) return isMcpMethod(value.whenTrue) || isMcpMethod(value.whenFalse);
+  if (t.isBinaryExpression(value)) return isMcpMethod(value.left) || isMcpMethod(value.right);
+  if (t.isIdentifier(value)) {
+    const initializer = constValue(value);
+    return initializer !== undefined && isMcpMethod(initializer);
+  }
+  return MCP_METHOD_RE.test(stringText(value) ?? '');
+}
+
+/**
+ * A request that the code builds (a `method` or `body` that it fills) or sends (an
+ * argument of a sending function). Reading an incoming method is neither.
+ */
+const sendsMcpRequest = nodes((node) => {
+  const t = getTs();
+  const filled = (name: string): boolean => /^["']?(?:method|body)["']?$/.test(name);
+  if (t.isPropertyAssignment(node)) return filled(node.name.getText()) && isMcpMethod(node.initializer);
+  if (t.isShorthandPropertyAssignment(node)) return filled(node.name.text) && isMcpMethod(node.name);
+  if (t.isBinaryExpression(node)) {
+    return node.operatorToken.kind === t.SyntaxKind.EqualsToken && t.isPropertyAccessExpression(node.left) &&
+      filled(node.left.name.text) && isMcpMethod(node.right);
+  }
+  return t.isCallExpression(node) && SENDER_RE.test(callee(node)?.split('.').pop() ?? '') &&
+    node.arguments.some(isMcpMethod);
+});
 
 // ── WWW-Authenticate ───────────────────────────────────────────────────────
 
@@ -514,6 +593,43 @@ function declaresRoute(node: ts.Node): boolean {
     const keys = parent.parent.properties.map((property) => property.name?.getText() ?? '');
     return parent.name.getText() === 'path' && keys.includes('method') &&
       keys.some((key) => /^(?:summary|description|operationId|tags|responses)$/.test(key));
+  }
+  if (t.isArrayLiteralExpression(parent) && parent.elements.length === 2 && parent.elements[1] === node &&
+    /^(?:get|post|put|patch|delete|head|options)$/i.test(literalText(parent.elements[0]) ?? '') &&
+    (literalText(node)?.startsWith('/') ?? false)) {
+    const list = parent.parent;
+    if (t.isArrayLiteralExpression(list)) {
+      let receiver: ts.Node = list;
+      while ((t.isParenthesizedExpression(receiver.parent) || t.isAsExpression(receiver.parent)) &&
+        receiver.parent.expression === receiver) receiver = receiver.parent;
+      const target = receiver.parent;
+      const call = target.parent;
+      if (t.isPropertyAccessExpression(target) && target.expression === receiver && target.name.text === 'map' &&
+        t.isCallExpression(call) && call.expression === target && call.arguments.length === 1 &&
+        t.isVariableDeclaration(call.parent) && call.parent.initializer === call) {
+        const mapper = call.arguments[0]!;
+        if (t.isArrowFunction(mapper) && !mapper.modifiers?.length && mapper.parameters.length === 1) {
+          const parameter = mapper.parameters[0]!;
+          const binding = parameter.name;
+          let body = mapper.body;
+          while (t.isParenthesizedExpression(body)) body = body.expression;
+          if (t.isArrayBindingPattern(binding) && binding.elements.length === 2 &&
+            !parameter.initializer && !parameter.dotDotDotToken && t.isObjectLiteralExpression(body) &&
+            body.properties.length === 2) {
+            return ['method', 'path'].every((key, index) => {
+              const element = binding.elements[index]!;
+              const property = body.properties.find((item) => item.name?.getText() === key);
+              return t.isBindingElement(element) && !element.dotDotDotToken && !element.initializer &&
+                t.isIdentifier(element.name) && property !== undefined &&
+                ((t.isShorthandPropertyAssignment(property) && !property.objectAssignmentInitializer &&
+                  property.name.text === element.name.text) ||
+                  (t.isPropertyAssignment(property) && t.isIdentifier(property.initializer) &&
+                    property.initializer.text === element.name.text));
+            });
+          }
+        }
+      }
+    }
   }
   if (!t.isCallExpression(parent) || !(literalText(node)?.startsWith('/') ?? false)) return false;
   // OpenAPI helper: `route('get', '/api/v1/models', ...)`.
@@ -847,7 +963,585 @@ const ownStoreMembers = nodes((node) => {
   return value.body !== undefined && !handsOn(value.body) && inSessionStore(node);
 });
 
+/** True when a regex only blanks text: its matches are replaced by, or answered with, a redaction marker. */
+function redactsText(regex: ts.Node): boolean {
+  const t = getTs();
+  const marker = (node?: ts.Node) => /redact|\*{3}|\[(?:hidden|masked|filtered)\]/i.test(node?.getText() ?? '');
+  const redacts = (use: ts.Node): boolean => {
+    let parent = use.parent;
+    if (t.isCallExpression(parent) && parent.arguments[0] === use) {
+      return /\.replace(?:All)?$/.test(callee(parent) ?? '') && marker(parent.arguments[1]);
+    }
+    if (!t.isPropertyAccessExpression(parent) || parent.name.text !== 'test') return false;
+    // The call, then the `&&` / `||` chain it belongs to; a negated test does not count.
+    let condition: ts.Node = parent.parent;
+    for (parent = condition.parent; t.isBinaryExpression(parent) || t.isParenthesizedExpression(parent); parent = parent.parent) condition = parent;
+    if (t.isIfStatement(parent)) return marker(parent.thenStatement);
+    return t.isConditionalExpression(parent) && parent.condition === condition && marker(parent.whenTrue);
+  };
+  const declaration = regex.parent;
+  if (!t.isVariableDeclaration(declaration)) return redacts(regex);
+  const uses: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    if (t.isIdentifier(node) && node !== declaration.name && node.text === declaration.name.getText()) uses.push(node);
+    t.forEachChild(node, visit);
+  };
+  visit(regex.getSourceFile());
+  return uses.length > 0 && uses.every(redacts);
+}
+
+// ── evidence of own work ───────────────────────────────────────────────────
+
+const SEARCH_KEY = String.raw`['"]?(?:q|query|search|filters?|term|keyword|sort)['"]?`;
+const SEARCH_KEY_RE = new RegExp(String.raw`\.(?:set|append|delete|get)\(\s*(?=['"])${SEARCH_KEY}\s*[,)]|URLSearchParams\(\s*\{[^}]*?(?<=[{,]\s*)${SEARCH_KEY}\s*[:,}]`);
+const CURRENT_PARAMS_RE = /URLSearchParams\([^)]*(?:searchParams|location\.search)/i;
+const WRITES_URL_RE = /\b(?:router|history)\??\.(?:push|replace|pushState|replaceState)\s*\(|\b(?:setSearchParams|navigate)\s*\(|location\.search\s*=(?!=)/;
+
+/** Code that claims or runs stored tasks, as opposed to a timer or a poll. */
+const TASK_WORK_RES: readonly RegExp[] = [
+  /\b(?:run|process|execute|claim|dequeue|lease|work|drain)(?:Next|Pending|Due|Queued|Scheduled|Stored)*(?:Jobs?|Tasks?)(?:Queue|Batch)?\s*\(/i,
+  /(?:job|task|queue)s?\??\.(?:claim|dequeue|lease|process|run|work|drain)(?:Next|Pending|Due)?\s*\(/i,
+  /\bclaim(?:Next)?\s*\(/,
+  /\bSKIP\s+LOCKED\b/i,
+  /\bUPDATE\s+\w*(?:jobs|tasks|job_queue|task_queue)\s+SET\b/i,
+  /\bFROM\s+\w*(?:jobs|tasks|job_queue|task_queue)\s+WHERE\b[\s\S]*\b(?:status|state|run_at|scheduled|due|locked)/i,
+  /\bfor\s*(?:await\s*)?\(\s*(?:const|let)\s+(?:job|task)\s+of\b/,
+];
+
+/** `setInterval` whose callback, with the functions of the file that it calls, works on stored tasks. */
+const taskLoops: Detector = (scan) => {
+  const t = getTs();
+  const functions = new Map<string, ts.Node>();
+  walkNodes(scan.source.ast, (node) => {
+    if ((t.isFunctionDeclaration(node) || t.isMethodDeclaration(node)) && node.name) functions.set(node.name.getText(), node);
+    if ((t.isVariableDeclaration(node) || t.isPropertyDeclaration(node)) && node.initializer &&
+      (t.isArrowFunction(node.initializer) || t.isFunctionExpression(node.initializer))) {
+      functions.set(node.name.getText(), node.initializer);
+    }
+  });
+  return nodes((node) => {
+    if (!t.isCallExpression(node) || !/^(?:(?:globalThis|window|self)\.)?setInterval$/.test(callee(node) ?? '')) return false;
+    const pending: ts.Node[] = node.arguments.slice(0, 1);
+    const seen = new Set<ts.Node>(pending);
+    for (const body of pending) {
+      if (TASK_WORK_RES.some((pattern) => pattern.test(body.getText()))) return true;
+      walkNodes(body, (child) => {
+        // A function of this file, called or passed on by name or through `this`.
+        const name = t.isIdentifier(child) ? child.text
+          : t.isPropertyAccessExpression(child) && child.expression.kind === t.SyntaxKind.ThisKeyword ? child.name.text : '';
+        const next = functions.get(name);
+        if (next && !seen.has(next)) {
+          seen.add(next);
+          pending.push(next);
+        }
+      });
+    }
+    return false;
+  })(scan);
+};
+
+const AUDIT_TARGET_RE = /audit[_-]?(?:logs?|events?|trail|entry|entries|records?|table)\b|^(?:\w+\.)?['"]?audit['"]?$/i;
+
+/** `.insert()` of audit rows: into an audit table, or of rows that name an actor and an action. */
+function insertsAuditRows(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !t.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'insert') return false;
+  const target = node.arguments[0];
+  if (AUDIT_TARGET_RE.test(node.expression.expression.getText()) || (target && AUDIT_TARGET_RE.test(target.getText()))) return true;
+  const values = t.isPropertyAccessExpression(node.parent) && node.parent.name.text === 'values' &&
+    t.isCallExpression(node.parent.parent) ? node.parent.parent.arguments[0] : undefined;
+  const isAuditRow = (row: ts.Node | undefined): boolean => {
+    if (!row || !t.isObjectLiteralExpression(row)) return false;
+    const keys = row.properties.map((property) => property.name?.getText() ?? '');
+    return keys.includes('action') && keys.some((key) => /^(?:actor\w*|userId|user_id|subject)$/.test(key));
+  };
+  return [target, values].some((value) => {
+    if (!value) return false;
+    return t.isArrayLiteralExpression(value) ? value.elements.some(isAuditRow) : isAuditRow(value);
+  });
+}
+
+/** A table definition, an SQL statement or a query builder call on the table `name`. */
+function usesTable(name: string): Detector {
+  const table = String.raw`(?:["\x60]?\w+["\x60]?\.)?["\x60]?${name}\b`;
+  const statement = new RegExp(
+    String.raw`\b(?:(?:CREATE(?:\s+TEMP(?:ORARY)?)?\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE|INSERT\s+INTO|DELETE\s+FROM)\s+${table}|UPDATE\s+${table}["\x60]?\s+SET\b|SELECT\b[\s\S]*?\b(?:FROM|JOIN)\s+${table})`, 'i');
+  // A fragment that a query is put together from.
+  const clause = new RegExp(String.raw`^\s*(?:FROM|JOIN|INTO)\s+${table}`);
+  return nodes((node) => {
+    const t = getTs();
+    if (t.isCallExpression(node) && /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable|createTable|table|from|into|knex)$/.test(callee(node) ?? '') &&
+      resolveExprText(node.arguments[0]) === name) return true;
+    const text = t.isTemplateExpression(node) ? resolveExprText(node) : stringText(node);
+    return text !== undefined && (statement.test(text) || clause.test(text));
+  });
+}
+
+const ID_COLUMN_RE = /(?:^|\.)(?:id|[a-z0-9_]+_id|[a-z][a-zA-Z0-9]*Id)$/;
+
+function isSqlTaggedTemplate(node: ts.Node): node is ts.TemplateExpression {
+  const t = getTs();
+  if (!t.isTemplateExpression(node) || !t.isTaggedTemplateExpression(node.parent)) return false;
+  const tag = node.parent.tag;
+  const name = t.isIdentifier(tag) ? tag.text : t.isPropertyAccessExpression(tag) ? tag.name.text : '';
+  return name === 'sql';
+}
+
+function trailingSqlOperand(before: string): string {
+  const s = before.trimEnd();
+  if (!s) return '';
+  if (s.endsWith(')')) {
+    let depth = 0;
+    let inQuote = false;
+    let i = s.length - 1;
+    for (; i >= 0; i--) {
+      const ch = s[i]!;
+      if (ch === '\'' && s[i - 1] !== '\\') inQuote = !inQuote;
+      else if (inQuote) continue;
+      else if (ch === ')') depth++;
+      else if (ch === '(' && --depth === 0) break;
+    }
+    if (depth !== 0) return '';
+    let start = i;
+    while (start > 0 && /\s/.test(s[start - 1]!)) start--;
+    while (start > 0 && /[a-zA-Z0-9_.]/.test(s[start - 1]!)) start--;
+    return s.slice(start);
+  }
+  const match = /([a-zA-Z0-9_.:]+)$/.exec(s);
+  return match ? match[1]! : '';
+}
+
+function unwrapFirstArg(callBody: string): string {
+  let depth = 0;
+  for (let i = 0; i < callBody.length; i++) {
+    const ch = callBody[i]!;
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (ch === ',' && depth === 0) return callBody.slice(0, i).trim();
+  }
+  return callBody.trim();
+}
+
+function isIdCastToText(operand: string, holes: readonly string[]): boolean {
+  let expr = operand.trim();
+  while (expr) {
+    const fn = /^(?:lower|replace|b?trim)\s*\(([\s\S]*)\)$/i.exec(expr);
+    if (!fn) break;
+    expr = unwrapFirstArg(fn[1]!);
+  }
+  const castMatch =
+    /^cast\s*\(\s*([\s\S]+?)\s+as\s+text\s*\)$/i.exec(expr) ??
+    /^([\s\S]+?)\s*::\s*text$/i.exec(expr);
+  if (!castMatch) return false;
+  const target = castMatch[1]!.trim();
+  const holeMatch = /^__HOLE_(\d+)__$/.exec(target);
+  const col = holeMatch ? (holes[Number(holeMatch[1])] ?? '') : target;
+  return ID_COLUMN_RE.test(col.trim());
+}
+
+function isPlusConcat(node: ts.Node | undefined): node is ts.BinaryExpression {
+  if (!node) return false;
+  const t = getTs();
+  return t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken;
+}
+
+/** Stands for a value that the code puts into SQL text, so that it differs from a `?` written there. */
+const HOLE = '\0';
+const SQL_LITERAL = String.raw`'(?:[^'${HOLE}]|'')*'`;
+const CONSTANT_LIKE_RE = new RegExp(
+  String.raw`\b(?:I?LIKE)\s+(?:(?:lower|upper)\s*\(\s*${SQL_LITERAL}\s*\)|${SQL_LITERAL}(?!'|\s*\|\|))`, 'gi');
+
+/** A LIKE whose pattern is a constant written in the SQL filters no text that a user gives. */
+const dropConstantLikes = (sql: string): string => sql.replace(CONSTANT_LIKE_RE, "= ''").replaceAll(HOLE, '?');
+
+const holedText = (node: ts.Node): string | undefined => stringText(node, HOLE);
+
+function concatStringText(node: ts.Node): string | undefined {
+  if (!isPlusConcat(node) || isPlusConcat(node.parent)) return undefined;
+  let hasLiteral = false;
+  const parts: string[] = [];
+  const collect = (expr: ts.Node): void => {
+    if (isPlusConcat(expr)) {
+      collect(expr.left);
+      collect(expr.right);
+      return;
+    }
+    const text = holedText(expr);
+    if (text !== undefined) {
+      hasLiteral = true;
+      parts.push(text);
+    } else {
+      parts.push(HOLE);
+    }
+  };
+  collect(node);
+  return hasLiteral ? parts.join('') : undefined;
+}
+
+function hasSqlLikeContext(text: string, pattern: RegExp): boolean {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const re = new RegExp(pattern.source, flags);
+  for (const match of text.matchAll(re)) {
+    const offset = match.index ?? 0;
+    const likeRel = match[0].search(/\b(?:I?LIKE)\b/i);
+    if (likeRel < 0) continue;
+    const before = text.slice(0, offset + likeRel);
+    const operand = trailingSqlOperand(before);
+    if (!operand) continue;
+    const prefix = before.trimEnd().slice(0, -operand.length).trimEnd();
+    if (/\b(?:WHERE|AND|OR)(?:\s*\(\s*)*$/i.test(prefix)) return true;
+  }
+  return false;
+}
+
+/** Match LIKE/ILIKE text filters inside SQL (`sql` tags or WHERE/AND/OR clauses), ignoring bound id-prefix lookups. */
+function likeTextFilters(pattern: RegExp): Detector {
+  return nodes((node) => {
+    if (isSqlTaggedTemplate(node)) {
+      const holes = node.templateSpans.map((span) => span.expression.getText());
+      const marked = [node.head.text, ...node.templateSpans.map((span, i) => `__HOLE_${i}__${span.literal.text}`)].join('');
+      const sanitized = marked.replace(/\b(?:I?LIKE)(\s+__HOLE_\d+__)(?=\s|$|[);,])/gi, (full, rhs, offset: number) => {
+        const operand = trailingSqlOperand(marked.slice(0, offset));
+        return isIdCastToText(operand, holes) ? '=' : full;
+      }).replace(/__HOLE_\d+__/g, HOLE);
+      return pattern.test(dropConstantLikes(sanitized));
+    }
+    const concat = concatStringText(node);
+    if (concat !== undefined) return hasSqlLikeContext(dropConstantLikes(concat), pattern);
+    if (isPlusConcat(node.parent)) return false;
+    const text = holedText(node);
+    return text !== undefined && hasSqlLikeContext(dropConstantLikes(text), pattern);
+  });
+}
+
+const READS_AUTH_HEADER_RE =
+  /(?:^|[^\w])(?:headers?\s*(?:\?\.)?\s*\.\s*authorization\b|headers?\s*(?:\?\.)?\s*\[\s*['"]authorization['"]\s*\]|(?:headers?|req|request|h)\s*(?:\?\.)?\s*\.(?:get|has|header|getHeader|hasHeader)\s*\(\s*['"]authorization['"]\s*\)|(?:\(\s*(?:await\s+)?headers?\s*\(\s*\)\s*\)|(?:await\s+)?headers?\s*\(\s*\))\s*(?:\?\.)?\s*\.(?:get|has|header|getHeader|hasHeader)\s*\(\s*['"]authorization['"]\s*\)|(?:get|read|has)Header\s*\([^)]*['"]authorization['"]\s*\))/i;
+
+function isBearerCheckNode(node: ts.Node): boolean {
+  if (!/^Bearer\s*$/.test(stringText(node) ?? '')) return false;
+  const t = getTs();
+  const parent = node.parent;
+  if (!parent) return false;
+  if (t.isCallExpression(parent) && parent.arguments[0] === node) {
+    return /\.(?:startsWith|split|replace|includes|indexOf|match)$/.test(callee(parent) ?? '');
+  }
+  if (t.isBinaryExpression(parent)) {
+    const op = parent.operatorToken.kind;
+    return op === t.SyntaxKind.EqualsEqualsToken ||
+      op === t.SyntaxKind.EqualsEqualsEqualsToken ||
+      op === t.SyntaxKind.ExclamationEqualsToken ||
+      op === t.SyntaxKind.ExclamationEqualsEqualsToken;
+  }
+  return false;
+}
+
+const DB_ERROR_CONTEXT_RE =
+  /\b(?:SQLITE_(?:CONSTRAINT|BUSY|ERROR)|23505|23503|23502|22P02|duplicate key value violates unique constraint|DatabaseError|SqliteError|PostgresError|databaseErrorCode)\b|(?:^|\.)(?:db|pool|client|stmt|sqlite)\s*\.\s*(?:query|execute|run|get|all|insert|update|delete|prepare)\b|\bsql\s*`/i;
+
+function isResponseCall(node: ts.Node): node is ts.CallExpression | ts.NewExpression {
+  const target = callee(node) ?? '';
+  return /^(?:Next)?Response\.json$/.test(target) ||
+    (getTs().isNewExpression(node) && target === 'Response') ||
+    /\.(?:json|send|end)$/.test(target);
+}
+
+function exposesDbErrorDetail(node: ts.Node): boolean {
+  if (!isResponseCall(node)) return false;
+  const t = getTs();
+  let leaks = false;
+  for (const arg of node.arguments ?? []) {
+    walkNodes(arg, (child) => {
+      if (t.isPropertyAccessExpression(child) &&
+        /^(?:message|detail)$/.test(child.name.text) &&
+        /(?:err|error|cause|dbErr|pgErr)|^e$/i.test(child.expression.getText())) {
+        leaks = true;
+      }
+    });
+  }
+  return leaks && DB_ERROR_CONTEXT_RE.test(surroundingFunction(node) || node.getSourceFile().text);
+}
+
+const SEARCH_VALUE_RE =
+  /\b(?:search\w*|query\w*|searchTerm|searchQuery|filter\w*|keyword\w*|inputValue|debounced\w*|onSearch|runSearch|fetchSearch|doSearch)\b|(?:\.|target\.)value\b/i;
+const SEARCH_EFFECT_DEP_RE = /\b(?:search\w*|query\w*|q|term|keyword\w*|filter\w*|input\w*)\b/i;
+
+/** A callback that only clicks, focuses or scrolls to an element: no search runs. */
+function onlyActsOnElement(callback: ts.Node): boolean {
+  const t = getTs();
+  let acts = false;
+  let other = false;
+  walkNodes(callback, (child) => {
+    if (!t.isCallExpression(child)) return;
+    const name = t.isPropertyAccessExpression(child.expression) ? child.expression.name.text : '';
+    if (/^(?:click|focus|blur|scrollIntoView)$/.test(name)) acts = true;
+    else if (!/^(?:getElementById|querySelector)$/.test(name)) other = true;
+  });
+  return acts && !other;
+}
+
+function isDebouncedSearchTimeout(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !/^(?:window\.|globalThis\.)?setTimeout$/.test(callee(node) ?? '')) return false;
+  const [cb, delay] = node.arguments;
+  if (!cb || !delay) return false;
+  if (t.isNumericLiteral(delay) && Number(delay.text) <= 0) return false;
+  if (t.isPrefixUnaryExpression(delay)) return false;
+  if (!/search|query|filter|keyword/i.test(surroundingFunction(node))) return false;
+  if (onlyActsOnElement(cb)) return false;
+  if (SEARCH_VALUE_RE.test(cb.getText())) return true;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (t.isCallExpression(cur) && /^(?:React\.)?useEffect$/.test(callee(cur) ?? '')) {
+      const deps = cur.arguments[1];
+      if (deps && SEARCH_EFFECT_DEP_RE.test(deps.getText())) return true;
+    }
+    if (t.isFunctionLike(cur)) {
+      const name = functionLikeName(cur);
+      if (/^(?:on|handle)(?:Search|Query|Filter|Input)?Change$|^onSearch$/i.test(name)) return true;
+      if (name) break;
+    }
+  }
+  return false;
+}
+
+const NON_CALLER_SCOPES_RE =
+  /\b(?:selected|available|all|default|supported|known|checked|visible|active|enabled)Scopes?\b|\b(?:cols|columns|fields|headers|keys|tables)\b/i;
+const SCOPE_DECISION_RE =
+  /\bthrow\b|\b(?:401|403)\b|\b(?:Forbidden|Unauthorized|insufficient_scope|denied|access[_ ]denied|not[_ ]allowed|McpError)\b|isError\s*:\s*true|\b(?:next|deny|reject|refuse|abort)\s*\(/i;
+
+function isCustomScopeCheck(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !/\.(?:includes|has)$/.test(callee(node) ?? '')) return false;
+  if (!/scope/i.test(node.getText())) return false;
+  const around = surroundingFunction(node);
+  if (!/(?:mcp|tool)/i.test(around)) return false;
+  if (t.isPropertyAccessExpression(node.expression) && NON_CALLER_SCOPES_RE.test(node.expression.expression.getText())) {
+    return false;
+  }
+  const arg = node.arguments[0];
+  const argText = arg ? (stringText(arg) ?? arg.getText()) : '';
+  if (/_json\b|_schema\b|_col\b|_column\b/i.test(argText)) return false;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (t.isConditionalExpression(cur) && !SCOPE_DECISION_RE.test(cur.getText())) return false;
+    if (t.isIfStatement(cur) || t.isConditionalExpression(cur) || t.isReturnStatement(cur)) {
+      if (SCOPE_DECISION_RE.test(cur.getText())) return true;
+    }
+    if (t.isFunctionLike(cur) && functionLikeName(cur)) break;
+  }
+  return SCOPE_DECISION_RE.test(around);
+}
+
+const TIMER_TYPE_RE = /^(?:ReturnType<\s*typeof\s+(?:setTimeout|setInterval)\s*>|NodeJS\.(?:Timeout|Timer))$/;
+
+/** A `Map` whose values are timer handles, such as pending debounced writes. */
+function isTimerMap(node: ts.NewExpression): boolean {
+  const t = getTs();
+  let args = node.typeArguments;
+  const parent = node.parent;
+  if (!args && (t.isVariableDeclaration(parent) || t.isPropertyDeclaration(parent)) &&
+    parent.type && t.isTypeReferenceNode(parent.type)) args = parent.type.typeArguments;
+  return TIMER_TYPE_RE.test(args?.[1]?.getText() ?? '');
+}
+
+const GROUP_COLLECTION_RE = /(?:^|\.)groups$/i;
+const ROLE_CONTEXT_RE =
+  /\brole\b|\broles\b|['"`](?:admin|editor|viewer|operator|owner|member|user)['"`]/i;
+
+/** True when the value goes into the groups argument of `mapRoles` from `@agent-fabric/core`. */
+function feedsCoreMapRoles(node: ts.Node): boolean {
+  const t = getTs();
+  const names = new Set<string>();
+  for (const statement of node.getSourceFile().statements) {
+    if (!t.isImportDeclaration(statement) || !/^@agent-fabric\/core(?:\/|$)/.test(stringText(statement.moduleSpecifier) ?? '')) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings) continue;
+    if (t.isNamespaceImport(bindings)) names.add(`${bindings.name.text}.mapRoles`);
+    else for (const item of bindings.elements) {
+      if ((item.propertyName ?? item.name).text === 'mapRoles') names.add(item.name.text);
+    }
+  }
+  for (let cur = node; cur.parent && !t.isFunctionLike(cur.parent); cur = cur.parent) {
+    const parent = cur.parent;
+    if (t.isCallExpression(parent) && parent.arguments[0] === cur && names.has(callee(parent) ?? '')) return true;
+  }
+  return false;
+}
+
+function isAdHocGroupToRoleMapping(node: ts.Node): boolean {
+  const t = getTs();
+  if (t.isForOfStatement(node)) {
+    return GROUP_COLLECTION_RE.test(node.expression.getText()) && ROLE_CONTEXT_RE.test(node.statement.getText());
+  }
+  if (!t.isCallExpression(node) || !t.isPropertyAccessExpression(node.expression)) return false;
+  const method = node.expression.name.text;
+  if (!/^(?:map|flatMap|reduce|includes|some)$/.test(method)) return false;
+  if (!GROUP_COLLECTION_RE.test(node.expression.expression.getText())) return false;
+  if (ROLE_CONTEXT_RE.test(node.getText())) return true;
+  if (/^(?:map|flatMap)$/.test(method) && feedsCoreMapRoles(node)) return false;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (t.isIfStatement(cur) || t.isConditionalExpression(cur) || t.isReturnStatement(cur) || t.isVariableDeclaration(cur)) {
+      if (ROLE_CONTEXT_RE.test(cur.getText())) return true;
+    }
+    if (t.isFunctionLike(cur) && functionLikeName(cur)) break;
+  }
+  return false;
+}
+
+const TSVECTOR_SQL_FN_RE = /\b(?:to_tsvector|plainto_tsquery|websearch_to_tsquery|phraseto_tsquery|to_tsquery)\s*\(/i;
+const TSVECTOR_SQL_DDL_RE =
+  /\b(?:CREATE(?:\s+TEMP(?:ORARY)?)?\s+TABLE|ALTER\s+TABLE|ADD(?:\s+COLUMN)?|CREATE(?:\s+UNIQUE)?\s+INDEX|USING\s+GIN|GENERATED\s+ALWAYS\s+AS)\b[\s\S]*\b(?:tsvector|gin_trgm_ops)\b|::\s*tsvector\b|\bCAST\s*\([^)]+\s+AS\s+tsvector\b/i;
+const TSVECTOR_IDENT_RE = /\b(?:tsvector|to_tsvector|to_tsquery|plainto_tsquery|phraseto_tsquery|websearch_to_tsquery|gin_trgm_ops)\b/i;
+
+function isTsvectorSqlOrSchema(node: ts.Node): boolean {
+  const t = getTs();
+  if (t.isCallExpression(node)) {
+    const name = callee(node) ?? '';
+    return /(?:^|\.)tsvector$/i.test(name);
+  }
+  if (isSqlTaggedTemplate(node)) {
+    return TSVECTOR_IDENT_RE.test(stringText(node) ?? '');
+  }
+  const text = concatStringText(node) ?? (isPlusConcat(node.parent) ? undefined : stringText(node));
+  if (text === undefined) return false;
+  if (TSVECTOR_SQL_FN_RE.test(text) || TSVECTOR_SQL_DDL_RE.test(text)) return true;
+  return /^\s*tsvector\s*$/i.test(text) && /(?:customType|dataType)/i.test(surroundingFunction(node));
+}
+
+function isBootstrapConfigFileIo(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node)) return false;
+  const call = callee(node) ?? '';
+  if (!/(?:^|\.)(?:readFile|writeFile)(?:Sync)?$/.test(call)) return false;
+  if (!/(?:bootstrap|infra).*config/i.test(surroundingFunction(node))) return false;
+  const pathText = node.arguments[0]?.getText() ?? '';
+  const holder = holderName(node);
+  const dataText = /writeFile/.test(call) ? (node.arguments[1]?.getText() ?? '') : '';
+  if (/\b(?:ca|cert|certificate|pem|key|tls|ssl|privkey|pubkey)\b|\.(?:pem|crt|cer|key|der|p12)\b/i.test(pathText)) {
+    return false;
+  }
+  if (/^(?:ca|cert|certificate|key|pem|privateKey|publicKey)$/i.test(holder)) return false;
+  return /(?:bootstrap|settings|config|\.json\b)/i.test(pathText) ||
+    /(?:bootstrap|settings|config)/i.test(holder) ||
+    /(?:bootstrap|settings|config)/i.test(dataText);
+}
+
+function hasDispatchAction(node: ts.Node): boolean {
+  const t = getTs();
+  let found = false;
+  walkNodes(node, (child) => {
+    if (t.isCallExpression(child) || t.isNewExpression(child) || t.isAwaitExpression(child)) found = true;
+  });
+  return found;
+}
+
+function isPathnameDispatch(node: ts.Node): boolean {
+  const t = getTs();
+  if (!/(?:^|\/)(?:app\/.*\/route|pages\/api\/.*|server|router)\.[cm]?[jt]sx?$/.test(node.getSourceFile().fileName)) {
+    return false;
+  }
+  if (!t.isBinaryExpression(node)) return false;
+  const op = node.operatorToken.kind;
+  if (
+    op !== t.SyntaxKind.EqualsEqualsEqualsToken &&
+    op !== t.SyntaxKind.ExclamationEqualsEqualsToken &&
+    op !== t.SyntaxKind.EqualsEqualsToken &&
+    op !== t.SyntaxKind.ExclamationEqualsToken
+  ) return false;
+  if (!/(?:pathname|url\.pathname)/.test(node.left.getText())) return false;
+  let current: ts.Node = node;
+  while (current.parent) {
+    const parent = current.parent;
+    if (t.isParenthesizedExpression(parent) ||
+      (t.isPrefixUnaryExpression(parent) && parent.operator === t.SyntaxKind.ExclamationToken) ||
+      (t.isBinaryExpression(parent) &&
+        (parent.operatorToken.kind === t.SyntaxKind.AmpersandAmpersandToken ||
+          parent.operatorToken.kind === t.SyntaxKind.BarBarToken))) {
+      current = parent;
+      continue;
+    }
+    if (t.isIfStatement(parent) && parent.expression === current) return true;
+    if (t.isConditionalExpression(parent) && parent.condition === current) {
+      return hasDispatchAction(parent.whenTrue) || hasDispatchAction(parent.whenFalse);
+    }
+    return false;
+  }
+  return false;
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
+const PII_PLACEHOLDER_RE = /\[[A-Z][A-Z0-9_-]{1,24}\]|<[A-Z][A-Z0-9_-]{1,24}>|\*{3,}|\bredacted\b/i;
+const PII_LABEL_RE =
+  /e[-_]?mail|phone|telephone|\btel\b|mobile|ssn|social[-_]?security|(?:credit|debit|payment|bank)[-_]?(?:card|pan)|card[-_]?num|\bcc[-_]?num|\bipv?[46]\b|ip[-_]?addr|(?:person|full|first|last|given|family|sur)[-_]?name|(?:postal|street|home|mailing|billing|shipping)[-_]?address|(?:postal|zip)[-_]?code/i;
+const PII_TAG_RE =
+  /(?:\[|<)(?:E[-_]?MAIL|PHONE|MOBILE|SSN|SOCIAL[-_]?SECURITY|CARD|CREDIT[-_]?CARD|IP|IP[-_]?ADDRESS|NAME|PERSON|ADDRESS|POSTAL[-_]?ADDRESS)(?:[-_]\d+)?(?:\]|>)/i;
+const PII_EMAIL_PATTERN_RE = /@(?:\[|\\[Swd.]|[a-z0-9])/i;
+const PII_PHONE_PATTERN_RE = /(?:\\d|\[0-9\])\{3\}.*(?:\\d|\[0-9\])\{3,4\}.*(?:\\d|\[0-9\])\{4\}/;
+const PII_SSN_PATTERN_RE = /(?:\\d|\[0-9\])\{3\}[^a-z0-9]*(?:\\d|\[0-9\])\{2\}[^a-z0-9]*(?:\\d|\[0-9\])\{4\}/;
+const PII_CARD_PATTERN_RE =
+  /(?:\\d|\[0-9\])\{4\}.*(?:\{3\}|(?:\\d|\[0-9\])\{4\}.*(?:\\d|\[0-9\])\{4\}).*(?:\\d|\[0-9\])\{4\}|(?:\\d|\[0-9\])\{13,19\}/;
+const PII_IP_PATTERN_RE =
+  /(?:\\d|\[0-9\]|25\[0-5\]).*\\..*\{3\}|(?:\\d|\[0-9\])\{1,3\}\\\.(?:\\d|\[0-9\])\{1,3\}\\\.(?:\\d|\[0-9\])\{1,3\}|\[0-9a-f(?:A-F)?\].*:.*\{2,7\}/i;
+
+function isPersonalDataPattern(patternText: string, replacementText: string, fnName: string): boolean {
+  if (PII_LABEL_RE.test(patternText) || PII_LABEL_RE.test(fnName) || PII_TAG_RE.test(replacementText)) return true;
+  if (!/https?:|:\//i.test(patternText) && PII_EMAIL_PATTERN_RE.test(patternText)) return true;
+  return (
+    PII_PHONE_PATTERN_RE.test(patternText) ||
+    PII_SSN_PATTERN_RE.test(patternText) ||
+    PII_CARD_PATTERN_RE.test(patternText) ||
+    PII_IP_PATTERN_RE.test(patternText)
+  );
+}
+
+/** Reports `.replace` / `.replaceAll` calls that redact personal data with a placeholder. */
+function isCustomPiiRedactor(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !/\.replace(?:All)?$/.test(callee(node) ?? '')) return false;
+  const surrounding = surroundingFunction(node);
+  if (!/(?:pii|redact|scrub)/i.test(surrounding)) return false;
+  const pattern = node.arguments[0];
+  const replacement = node.arguments[1];
+  if (!pattern || !replacement) return false;
+  const replacementText = literalText(replacement) ?? replacement.getText();
+  if (!PII_PLACEHOLDER_RE.test(replacementText)) return false;
+  const fnName = surrounding.split(/\s+/, 1)[0] ?? '';
+  return isPersonalDataPattern(pattern.getText(), replacementText, fnName);
+}
+
+const RUNNER_CONTEXT = 'ModelSlotRunnerContext';
+
+/** The local names under which the file imports the context type of core's runner. */
+function runnerContextNames(ast: ts.SourceFile): Set<string> {
+  const t = getTs();
+  return new Set(ast.statements.flatMap((statement) => {
+    if (!t.isImportDeclaration(statement) || !FABRIC_MODULE_RE.test(literalText(statement.moduleSpecifier) ?? '')) return [];
+    const named = statement.importClause?.namedBindings;
+    if (!named || !t.isNamedImports(named)) return [];
+    return named.elements.filter((item) => (item.propertyName ?? item.name).text === RUNNER_CONTEXT).map((item) => item.name.text);
+  }));
+}
+
+/** A function that only puts together the context that core's `ModelSlotRunner` takes. */
+function buildsRunnerContext(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isFunctionLike(node)) return false;
+  const names = runnerContextNames(node.getSourceFile());
+  const isContext = (type: ts.TypeNode | undefined): boolean => !!type && names.has(type.getText());
+  const returned = returnedBy(node);
+  const builds = returned.length > 0 && returned.every((value) => {
+    let object = value;
+    let typed = isContext(node.type);
+    while (t.isParenthesizedExpression(object) || t.isSatisfiesExpression(object) || t.isAsExpression(object)) {
+      if (!t.isParenthesizedExpression(object)) typed ||= isContext(object.type);
+      object = object.expression;
+    }
+    if (!typed || !t.isObjectLiteralExpression(object)) return false;
+    const members = new Set(object.properties.map((property) => property.name?.getText()));
+    return members.has('getRoleSlot') && members.has('resolveEndpoint');
+  });
+  // Trying one target after another is a runner's work, wherever the function puts it.
+  return builds && !/\btry\s*\{|\bfor\s*\(|\bwhile\s*\(|\.catch\s*\(/.test(node.getText());
+}
+
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
     signsOwnSessionCookies(getTs(), scan.source.ast) ? [1] : ownStoreMembers(scan),
@@ -909,7 +1603,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'cookie parsing': packages(['cookie', 'cookie-parser']),
   'Authorization: Bearer parsing': nodes((node) => {
     const t = getTs();
-    if (t.isRegularExpressionLiteral(node)) return /\^?Bearer(?:\\s|\s)/i.test(node.text);
+    if (t.isRegularExpressionLiteral(node)) return /\^?Bearer(?:\\s|\s)/i.test(node.text) && !redactsText(node);
     return /\.(?:startsWith|split|replace)$/.test(callee(node) ?? '') &&
       /^Bearer\s*$/i.test(literalText((node as ts.CallExpression).arguments[0]) ?? '');
   }),
@@ -953,7 +1647,14 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const callLines = nodes((node) => /(?:^|\.)createHmac$/.test(callee(node) ?? ''))(scan);
     return [...new Set([...importLines, ...callLines])].sort((a, b) => a - b);
   },
-  'new Redis(process.env.REDIS_URL)': calls(/^(?:Redis|IORedis)$/),
+  'new Redis(process.env.REDIS_URL)': (scan) => {
+    const clusterOrNew = calls(/^(?:Redis|IORedis)(?:\.Cluster)?$/)(scan);
+    const v4Named = packages(['redis'], 'createClient')(scan);
+    const v4Default = scan.imports.some((item) => item.module === 'redis')
+      ? calls(/\.createClient$/)(scan)
+      : [];
+    return [...new Set([...clusterOrNew, ...v4Named, ...v4Default])].sort((a, b) => a - b);
+  },
   'redis.get / redis.setex wrappers': calls(/^redis\.(?:get|setex)$/i),
   'SET key val NX PX Lua unlock scripts': strings(/redis\.call\(\s*['"]del['"]/i),
   'custom Redis INCR/EXPIRE': calls(/^redis\.incr$/i),
@@ -1008,7 +1709,283 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   }),
   'ai (Vercel AI SDK)': packages(['ai']),
   'presidio clients': httpCalls(/presidio/i),
+  'hand-written tsvector columns and GIN indexes': nodes(isTsvectorSqlOrSchema),
+  'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
+  'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
+  'hand-written pgTable / sqliteTable copies': (scan) => {
+    const pg = calls(/^pgTable$/)(scan);
+    const sqlite = calls(/^sqliteTable$/)(scan);
+    return pg.length > 0 && sqlite.length > 0 ? [pg[0]!] : [];
+  },
+  'ad-hoc dialect value mappers': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:booleanToInt|intToBoolean|isoTextToTimestamp|toBoolean|toJsonText)$/i.test(node.name?.text ?? '')),
+  'custom HA startup checks': strings(/\bpg_is_in_recovery\b/i),
+  'SQLite replica guard': strings(/\b(?:replica|read[_-]?only).*sqlite|sqlite.*(?:replica|read[_-]?only)/i),
+  'error.message of a pg or SQLite error in a response': nodes(exposesDbErrorDetail),
+  'custom SQL or connection-string scrubbing': strings(/postgres(?:ql)?:\/\/[^'"\s]+@|sqlite:\/\/\//i),
+  'custom pub/sub JSON wrappers': calls(/^(?:redis|pub|sub|publisher|subscriber)\.(?:publish|subscribe|psubscribe)$/i),
+  'ipaddr.js SSRF checks': packages(['ipaddr.js']),
+  'fs/promises file upload stores': nodes((node) =>
+    /(?:upload|blob|file)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)writeFile$/.test(callee(node) ?? '')),
+  'custom scope checks': nodes(isCustomScopeCheck),
+  'JSON.stringify truncation': nodes((node) =>
+    getTs().isCallExpression(node) &&
+    /\.slice$/.test(callee(node) ?? '') &&
+    /JSON\.stringify\s*\(/.test(node.expression.getText())),
+  'unbounded tool responses': nodes((node) =>
+    getTs().isObjectLiteralExpression(node) &&
+    /content\s*:\s*\[\s*\{\s*type\s*:\s*['"]text['"]/.test(node.getText()) &&
+    !/budget|truncat|maxBytes/i.test(node.getSourceFile().text)),
+  'own mcp_client_servers table': strings(/\bmcp_client_servers\b/i),
+  'hand-written JSON-RPC calls to MCP servers': sendsMcpRequest,
+  'custom outbox tables': strings(/\b(?:outbox_events|mcp_outbox|event_outbox)\b/i),
+  'custom event polling/webhook dispatchers': nodes((node) =>
+    /(?:outbox|dispatchEvents|pollEvents)/i.test(surroundingFunction(node)) &&
+    /^(?:setInterval|fetch)$/.test(callee(node) ?? '')),
+  'custom event polling loops': nodes((node) =>
+    /(?:poll|subscribe).*event|event.*(?:poll|subscribe)/i.test(surroundingFunction(node)) &&
+    callee(node) === 'setInterval'),
+  'ad-hoc cursor files': strings(/(?:event|mcp)[_-]?cursor\.(?:json|txt)\b/i),
+  'custom model fallback loops': nodes((node) =>
+    getTs().isForOfStatement(node) &&
+    /model|target|provider/i.test(node.expression.getText()) &&
+    /try\s*\{/.test(node.statement.getText()) &&
+    /(?:complete|generate|chat|invoke|callModel|fetch)/i.test(node.statement.getText())),
+  'custom embedding batch loops': httpCalls(/\/embeddings\b/),
+  'custom role fallback runners': nodes((node) => {
+    const name = functionLikeName(node);
+    if (!name || buildsRunnerContext(node)) return false;
+    if (/^(?:runRole|resolveRoleSlot|fallbackRunner)$/i.test(name)) return true;
+    if (!/(?:role|slot)/i.test(name) || !/(?:run|runner|fallback|execute|invoke|call)/i.test(name)) return false;
+    const body = node.getText();
+    return /(?:try\s*\{|for\s*\(|\.catch\s*\(|retry|circuit|cooldown)/i.test(body) &&
+      /(?:model|provider|target|endpoint|circuit|cooldown|llm|chat|complete|generate|slot)/i.test(body);
+  }),
+  'custom gateway endpoint resolvers': nodes((node) => {
+    const t = getTs();
+    const name = functionLikeName(node);
+    if (!name) return false;
+    if (/^(?:resolveGatewayEndpoint|buildEndpointResolver)$/i.test(name)) return true;
+    const className = t.isMethodDeclaration(node) && t.isClassDeclaration(node.parent) ? (node.parent.name?.text ?? '') : '';
+    const qualified = `${className} ${name}`;
+    if (!/(?:gateway|endpoint)/i.test(qualified) || !/(?:resolve|resolver|build|pick|select|get|lookup)/i.test(name)) return false;
+    const body = node.getText();
+    const hasGatewayContext = /gateway/i.test(qualified) || /(?:gateway|model|provider|role|slot|llm|openai|anthropic)/i.test(body);
+    const hasUrlWork = /(?:https?:\/\/|url|endpoint|baseUrl|BASE_URL|gateway|host|port)/i.test(body);
+    return hasGatewayContext && hasUrlWork;
+  }),
+  'custom regex PII redactors': nodes(isCustomPiiRedactor),
+  'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
+  'custom app navigation sidebars': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isJsxOpeningElement(node) &&
+    /^(?:nav|aside)$/i.test(node.tagName.getText()) &&
+    /sidebar|nav/i.test(node.getText())),
+  'custom Next.js layout shells': nodes((node) =>
+    /(?:^|\/)app\/layout\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    getTs().isJsxOpeningElement(node) &&
+    /^(?:html|body)$/i.test(node.tagName.getText())),
+  'custom /api/auth/session React hooks': httpCalls(/\/api\/auth\/session\b/),
+  'custom form field wrappers': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^FormField$/i.test(node.name?.getText() ?? '')),
+  'ad-hoc settings input renderers': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    /(?:setting|config)/i.test(surroundingFunction(node)) &&
+    getTs().isJsxSelfClosingElement(node) &&
+    node.tagName.getText() === 'input'),
+  'toast notification libraries': packages(['sonner', 'react-hot-toast', 'react-toastify']),
+  'custom toast components': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:Toast|Toaster|ToastProvider)$/i.test(node.name?.getText() ?? '')),
+  'custom debounced search inputs': nodes(isDebouncedSearchTimeout),
+  'ad-hoc URLSearchParams search state': nodes((node) => {
+    if (!/\.[jt]sx$/.test(node.getSourceFile().fileName) || !getTs().isNewExpression(node) || callee(node) !== 'URLSearchParams') return false;
+    const around = surroundingFunction(node);
+    return WRITES_URL_RE.test(around) && (SEARCH_KEY_RE.test(around) || CURRENT_PARAMS_RE.test(around));
+  }),
+  'custom activity feeds': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:ActivityFeed|ActivityList)$/i.test(node.name?.getText() ?? '')),
+  'custom event timeline components': nodes((node) =>
+    /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
+    (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
+    /^(?:EventTimeline|Timeline)$/i.test(node.name?.getText() ?? '')),
+  'custom manifest.json / favicon generators': nodes((node) =>
+    /manifest\.json|favicon\.ico/i.test(stringText(node) ?? '') &&
+    /(?:writeFile|Response\.json)/.test(node.getSourceFile().text)),
+  'custom bootstrap config file readers and writers': nodes(isBootstrapConfigFileIo),
+  'saved settings in a file or on a volume': strings(/\b(?:bootstrap|settings)\.json\b/i),
+  'hand-rolled mock OIDC servers': nodes((node) =>
+    TEST_PATH_RE.test(node.getSourceFile().fileName) &&
+    /(?:^|\.)createServer$/.test(callee(node) ?? '') &&
+    /\.well-known\/openid-configuration/.test(node.getText())),
+  'ad-hoc SQLite temp file setup': nodes((node) =>
+    TEST_PATH_RE.test(node.getSourceFile().fileName) &&
+    /^(?:mkdtempSync|tmpdir)$/.test(callee(node) ?? '') &&
+    /['"`][^'"`]*\.(?:sqlite3?|db)['"`]|new\s+Database\s*\(/.test(node.getSourceFile().text) &&
+    !node.getSourceFile().text.includes('@agent-fabric/core/testing')),
+  'hand-written next.config.mjs defaults and security header rules': nodes((node) =>
+    /(?:^|\/)next\.config\.[cm]?[jt]s$/.test(node.getSourceFile().fileName) &&
+    getTs().isPropertyAssignment(node) &&
+    /^(?:headers|poweredByHeader|images|reactStrictMode)$/.test(node.name.getText()) &&
+    !node.getSourceFile().text.includes('@agent-fabric/core/next/config')),
+  'hand-written pathname matching': nodes(isPathnameDispatch),
+  'custom request validation wrappers': nodes((node) =>
+    /(?:parse|validate)(?:Body|Query|Request)/i.test(surroundingFunction(node)) &&
+    /\.safeParse$/.test(callee(node) ?? '')),
+  'custom idempotency_keys tables': usesTable('idempotency_keys'),
+  'custom setInterval task loops': taskLoops,
+  'ad-hoc in-memory job queues': nodes((node) =>
+    getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
+  'LIKE/ILIKE string concatenation': likeTextFilters(/\b(?:I?LIKE)\s+['%?$]/i),
+  'lower(column) LIKE filters': likeTextFilters(/\blower\s*\([^)]+\)\s+(?:I?LIKE)\b/i),
+  'custom search-term tokenizers': nodes((node) =>
+    /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
+  'custom audit_logs inserts': strings(/\bINSERT\s+INTO\s+audit_logs?\b/i),
+  'ad-hoc mutation logging': nodes((node) => /audit/i.test(surroundingFunction(node)) && insertsAuditRows(node)),
+  // A migration that reads rows to convert them is no audit query.
+  'hand-written cross-tenant audit queries': (scan) =>
+    MIGRATION_PATH_RE.test(scan.source.file) ? [] : strings(/\bFROM\s+audit_logs?\b/i)(scan),
+  'ad-hoc MCP tool naming and schema checks': nodes((node) =>
+    getTs().isFunctionDeclaration(node) &&
+    /^(?:validateMcpTool|checkToolName|validateToolSchema)$/i.test(node.name?.text ?? '')),
+  'manual spreadsheets or ad-hoc core feature inventories': nodes((node) =>
+    /(?:catalogue|inventory)/i.test(surroundingFunction(node)) &&
+    /@agent-fabric\/core\//.test(stringText(node) ?? '')),
+  'ad-hoc secret tables': strings(/\b(?:FROM|INTO)\s+secrets\b/i),
+  'ad-hoc crypto.createHmac / timingSafeEqual token helpers': nodes((node) =>
+    /(?:token|sign|verify)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)(?:createHmac|timingSafeEqual)$/.test(callee(node) ?? '')),
+  'own user settings tables': strings(/\buser_(?:settings|preferences)\b/i),
+  'personalization fields': strings(/\b(?:preferred_locale|preferred_theme|timezone_pref)\b/i),
+  'theme or language kept in the browser only': nodes((node) =>
+    /(?:locale|language|lang|theme)/i.test(surroundingFunction(node)) &&
+    /(?:^|\.)localStorage\.setItem$/.test(callee(node) ?? '')),
+  'custom API key tables': usesTable('api_keys'),
+  'custom Bearer key middleware': nodes((node) =>
+    isBearerCheckNode(node) && READS_AUTH_HEADER_RE.test(surroundingFunction(node))),
+  'custom introspection TTL caches': nodes((node) =>
+    /introspect/i.test(surroundingFunction(node)) &&
+    getTs().isNewExpression(node) &&
+    callee(node) === 'Map' &&
+    !isTimerMap(node)),
+  'ad-hoc group-to-role mapping': nodes(isAdHocGroupToRoleMapping),
+  'custom Origin/Referer checks': headerContext(/^(?:origin|referer)$/i),
 };
+
+/** Catalogue ids whose own-work detection is complete enough that absent work is `not-applicable`. */
+const WORK_RULE_IDS = new Set<string>([
+  'db-client',
+  'db-migrations',
+  'db-table-shape',
+  'db-transactions',
+  'db-tenancy',
+  'db-topology',
+  'db-errors',
+  'db-pagination',
+  'db-full-text-search',
+  'redis-client',
+  'redis-cache',
+  'distributed-lock',
+  'distributed-rate-limit',
+  'redis-pubsub',
+  'safe-fetch',
+  'webhook-delivery',
+  'blob-storage',
+  'mcp-server',
+  'mcp-output-budget',
+  'mcp-client',
+  'mcp-server-registry',
+  'mcp-prm',
+  'mcp-skills',
+  'mcp-events-emit',
+  'mcp-events-subscribe',
+  'ai-client',
+  'ai-fallback',
+  'embeddings',
+  'reranking',
+  'text-chunking',
+  'model-slot-runner',
+  'pii-guard',
+  'agent-run-files',
+  'ui-shell',
+  'ui-theme',
+  'ui-auth',
+  'ui-oauth-consent',
+  'ui-primitives',
+  'ui-table',
+  'ui-form',
+  'ui-toast',
+  'ui-search',
+  'ui-dialog',
+  'ui-activity-list',
+  'tailwind-preset',
+  'suite-icons',
+  'secret-encryption',
+  'bootstrap-config',
+  'test-helpers',
+  'next-config',
+  'body-limit',
+  'ui-gate',
+  'capabilities-endpoint',
+  'openapi-spec',
+  'route-table',
+  'idempotency',
+  'background-jobs',
+  'db-text-filter',
+  'audit-record',
+  'mcp-contract',
+  'capability-catalogue',
+  'telemetry-traces',
+  'secret-store',
+  'secret-token',
+  'user-preferences',
+  'sessions',
+  'local-users',
+  'oidc-sso',
+  'api-keys',
+  'af-keys-introspection',
+  'rbac-actor',
+  'csrf-guard',
+  'auth-audit-routes',
+  'in-memory-rate-limiter',
+]);
+
+/** Additional per-id own-work detectors beyond `replaces` strings. */
+const WORK_DETECTORS: Readonly<Record<string, (context: Context) => AlignmentFinding[]>> = {
+  'db-pagination': ({ scans }) =>
+    scans
+      .filter(({ source }) => !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file))
+      .flatMap((scan) => {
+        const lines = nodes((node) =>
+          /cursor/i.test(surroundingFunction(node)) &&
+          /(?:Buffer\.from|toString)\s*\(/.test(node.getText()) &&
+          /base64/i.test(node.getText()))(scan);
+        return lines.length > 0 ? [{ replaces: 'custom base64 JSON cursor helpers', file: scan.source.file, line: lines[0]! }] : [];
+      }),
+};
+
+/** Work-presence predicates for entries whose applicability depends on service facts rather than `replaces`. */
+const WORK_APPLICABLE: Readonly<Record<string, (facts: NoPlaceFacts) => boolean>> = {
+  'ui-oauth-consent': (facts) => facts.authorizationServer !== undefined,
+};
+
+const hasWorkRule = (id: string): boolean => WORK_RULE_IDS.has(id) || id in WORK_DETECTORS;
+
+function sourceParseErrors(source: Source): string[] {
+  const t = getTs();
+  const diagnostics = (source.ast as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+  if (diagnostics.length === 0) return [];
+  const first = diagnostics[0]!;
+  const line = first.start !== undefined ? source.ast.getLineAndCharacterOfPosition(first.start).line + 1 : 1;
+  return [`${source.file}:${line}: failed to parse (${t.flattenDiagnosticMessageText(first.messageText, ' ')})`];
+}
 
 interface RouteSpec {
   kind: 'api' | 'page';
@@ -1037,9 +2014,17 @@ const ROUTES: Readonly<Record<string, RouteSpec>> = {
     kind: 'api',
     pattern: /^\/\.well-known\/oauth-protected-resource(?:\/|$)/,
   },
+  'own /api/mcp-servers routes': {
+    kind: 'api',
+    pattern: /^\/(?:api\/(?:v\d+\/)?)?mcp-servers(?:\/|$)/,
+  },
   'custom /settings pages': {
     kind: 'page',
     pattern: /^\/settings(?:\/|$)/,
+  },
+  'custom OAuth consent pages': {
+    kind: 'page',
+    pattern: /^\/(?:oauth\/)?consent(?:\/|$)/,
   },
 };
 
@@ -1124,9 +2109,39 @@ function localFile(from: string, module: string, files: ReadonlySet<string>): st
   return undefined;
 }
 
+/** The file of the service that an import in `from` loads, also through the `@/` of a package inside it. */
+function importedFile(from: string, module: string, known: ReadonlySet<string>, allFiles: ReadonlySet<string>): string | undefined {
+  const root = packageRoot(from, allFiles);
+  if (!root || !module.startsWith('@/')) return localFile(from, module, known);
+  return localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
+    localFile(`${root}package.json`, `./${module.slice(2)}`, known);
+}
+
+/** The packages the catalogue describes. */
+const FABRIC_MODULE_RE = /^@agent-fabric\/(?:core|models)(?:\/|$)/;
+
 const takes = (entry: CatalogueEntry, item: Imported): boolean =>
   item.name !== undefined && ((entry.exports[item.module]?.includes(item.name) ?? false) ||
-    (item.module.startsWith('@agent-fabric/core/') && (entry.includedIn?.includes(item.name) ?? false)));
+    (FABRIC_MODULE_RE.test(item.module) && (entry.includedIn?.includes(item.name) ?? false)));
+
+/** Core's Assistant calls the saved servers with core's MCP client. */
+const ASSISTANT_MOUNTS = new Set([
+  'createAssistantRoutes', 'createAssistantHandlers', 'createAssistantEntryRoutes', 'createAssistantEntryChat',
+  'createServiceAgents',
+]);
+
+/** Where a file mounts core's Assistant and passes it the saved servers as `mcpServers`. */
+function assistantWithServers(source: Source, imports: readonly Imported[]): number | undefined {
+  const t = getTs();
+  if (!imports.some((item) => item.module === '@agent-fabric/core/agent' && ASSISTANT_MOUNTS.has(item.name ?? ''))) return undefined;
+  let line: number | undefined;
+  walkNodes(source.ast, (node) => {
+    if ((t.isPropertyAssignment(node) || t.isShorthandPropertyAssignment(node)) && node.name.getText() === 'mcpServers') {
+      line ??= source.ast.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    }
+  });
+  return line;
+}
 
 function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const byFile = new Map(scans.map((scan) => [scan.source.file, scan]));
@@ -1135,18 +2150,270 @@ function reachesEntry(start: Scan, { scans, files, entry }: Context): boolean {
   const seen = new Set<Scan>([start]);
   for (const scan of seen) {
     if (scan.imports.some((item) => takes(entry, item))) return true;
-    const root = packageRoot(scan.source.file, allFiles);
     for (const module of loadedModules(scan)) {
-      const target = root && module.startsWith('@/')
-        ? localFile(`${root}package.json`, `./src/${module.slice(2)}`, known) ??
-          localFile(`${root}package.json`, `./${module.slice(2)}`, known)
-        : localFile(scan.source.file, module, known);
+      const target = importedFile(scan.source.file, module, known, allFiles);
       const next = target ? byFile.get(target) : undefined;
       if (next) seen.add(next);
     }
   }
   return false;
 }
+
+// ── use by configuration ───────────────────────────────────────────────────
+
+const MCP_MODULE = '@agent-fabric/core/mcp';
+const MCP_FACTORY = 'createMcpHandler';
+
+/** What the local names of one file are bound to, followed into the service's own files. */
+interface Bindings {
+  byFile: ReadonlyMap<string, Scan>;
+  known: ReadonlySet<string>;
+  allFiles: ReadonlySet<string>;
+}
+
+interface Bound {
+  /** The initializer or the function; `undefined` when the source does not show the value. */
+  value?: ts.Node;
+  scan: Scan;
+}
+
+function declaredIn(statements: ts.NodeArray<ts.Statement>, name: string): { value?: ts.Node } | undefined {
+  const t = getTs();
+  for (const statement of statements) {
+    if (t.isFunctionDeclaration(statement) && statement.name?.text === name) return { value: statement };
+    if (!t.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (t.isIdentifier(declaration.name) && declaration.name.text === name) return { value: declaration.initializer };
+    }
+  }
+  return undefined;
+}
+
+/** The declaration a name refers to: in an enclosing block, or imported from a file of the service. */
+function boundTo(name: ts.Identifier, scan: Scan, bindings: Bindings): Bound | undefined {
+  const t = getTs();
+  for (let current: ts.Node = name.parent; current; current = current.parent) {
+    if (t.isFunctionLike(current) && current.parameters.some((parameter) => parameter.name.getText() === name.text)) {
+      return { scan };
+    }
+    if (t.isBlock(current) || t.isSourceFile(current) || t.isModuleBlock(current)) {
+      const found = declaredIn(current.statements, name.text);
+      if (found) return { ...found, scan };
+    }
+  }
+  for (const statement of scan.source.ast.statements) {
+    if (!t.isImportDeclaration(statement)) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || !t.isNamedImports(named)) continue;
+    const element = named.elements.find((candidate) => candidate.name.text === name.text);
+    const module = literalText(statement.moduleSpecifier);
+    if (!element || !module) continue;
+    const file = importedFile(scan.source.file, module, bindings.known, bindings.allFiles);
+    const target = file ? bindings.byFile.get(file) : undefined;
+    const found = target && declaredIn(target.source.ast.statements, (element.propertyName ?? element.name).text);
+    return found ? { ...found, scan: target } : { scan };
+  }
+  return undefined;
+}
+
+function returnedBy(fn: ts.Node): ts.Expression[] {
+  const t = getTs();
+  if (t.isArrowFunction(fn) && !t.isBlock(fn.body)) return [fn.body];
+  const found: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (t.isFunctionLike(node)) return;
+    if (t.isReturnStatement(node) && node.expression) found.push(node.expression);
+    node.forEachChild(visit);
+  };
+  if (t.isFunctionLike(fn)) (fn as ts.FunctionLikeDeclaration).body?.forEachChild(visit);
+  return found;
+}
+
+/**
+ * True when `node` can hold a value under the property `path`. With an empty
+ * path, a value the source does not show counts: the property is set.
+ */
+function holds(node: ts.Node, path: readonly string[], scan: Scan, bindings: Bindings, seen = new Set<ts.Node>()): boolean {
+  const t = getTs();
+  if (seen.has(node)) return false;
+  const inside = new Set(seen).add(node);
+  const into = (next: ts.Node, rest = path, from = scan): boolean => holds(next, rest, from, bindings, inside);
+
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) return into(node.expression);
+  if (t.isConditionalExpression(node)) return into(node.whenTrue) || into(node.whenFalse);
+  if (t.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === t.SyntaxKind.AmpersandAmpersandToken) return into(node.right);
+    if (operator === t.SyntaxKind.BarBarToken || operator === t.SyntaxKind.QuestionQuestionToken) {
+      return into(node.left) || into(node.right);
+    }
+  }
+  if (t.isObjectLiteralExpression(node)) {
+    if (path.length === 0) return true;
+    // The last property of a name wins, so read from the end.
+    for (const property of [...node.properties].reverse()) {
+      if (t.isSpreadAssignment(property)) {
+        if (into(property.expression)) return true;
+      } else if (property.name && (t.isIdentifier(property.name) || t.isStringLiteral(property.name)) &&
+        property.name.text === path[0]) {
+        if (t.isPropertyAssignment(property)) return into(property.initializer, path.slice(1));
+        return t.isShorthandPropertyAssignment(property) && into(property.name, path.slice(1));
+      }
+    }
+    return false;
+  }
+  if (t.isIdentifier(node)) {
+    if (node.text === 'undefined') return false;
+    const bound = boundTo(node, scan, bindings);
+    return bound?.value ? into(bound.value, path, bound.scan) : path.length === 0;
+  }
+  if (t.isCallExpression(node) && t.isIdentifier(node.expression)) {
+    const bound = boundTo(node.expression, scan, bindings);
+    const returned = bound?.value ? returnedBy(bound.value) : [];
+    return returned.length > 0 ? returned.some((value) => into(value, path, bound!.scan)) : path.length === 0;
+  }
+  if (path.length === 0) {
+    return node.kind !== t.SyntaxKind.NullKeyword && node.kind !== t.SyntaxKind.FalseKeyword && !t.isVoidExpression(node);
+  }
+  return t.isPropertyAccessExpression(node) && into(node.expression, [node.name.text, ...path]);
+}
+
+/** The names under which a file can call core's `createMcpHandler`, or another named factory. */
+function mcpFactoryNames({ source }: Scan, factory = MCP_FACTORY): Set<string> {
+  const t = getTs();
+  const found = new Set<string>();
+  walkNodes(source.ast, (node) => {
+    if (t.isImportDeclaration(node) && literalText(node.moduleSpecifier) === MCP_MODULE) {
+      const named = node.importClause?.namedBindings;
+      if (named && t.isNamespaceImport(named)) found.add(`${named.name.text}.${factory}`);
+      else if (named) {
+        for (const element of named.elements) {
+          if ((element.propertyName ?? element.name).text === factory) found.add(element.name.text);
+        }
+      }
+    } else if (t.isVariableDeclaration(node) && t.isObjectBindingPattern(node.name) && node.initializer) {
+      const loaded = t.isAwaitExpression(node.initializer) ? node.initializer.expression : node.initializer;
+      if (loadedModule(loaded) !== MCP_MODULE) return;
+      for (const element of node.name.elements) {
+        if ((element.propertyName ?? element.name).getText() === factory) found.add(element.name.getText());
+      }
+    }
+  });
+  return found;
+}
+
+type LintOption = 'false' | 'other' | undefined;
+
+/** Whether an options value sets `lint` to the literal `false`, another value, or leaves it unset. */
+function lintOption(node: ts.Node, scan: Scan, bindings: Bindings, seen = new Set<ts.Node>()): LintOption {
+  const t = getTs();
+  if (seen.has(node)) return undefined;
+  const inside = new Set(seen).add(node);
+  const into = (next: ts.Node, from = scan): LintOption => lintOption(next, from, bindings, inside);
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) return into(node.expression);
+  if (node.kind === t.SyntaxKind.FalseKeyword) return 'false';
+  if (t.isConditionalExpression(node)) {
+    const a = into(node.whenTrue);
+    const b = into(node.whenFalse);
+    return a === 'false' || b === 'false' ? 'false' : a ?? b;
+  }
+  if (t.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === t.SyntaxKind.AmpersandAmpersandToken) return into(node.right);
+    if (operator === t.SyntaxKind.BarBarToken || operator === t.SyntaxKind.QuestionQuestionToken) {
+      const a = into(node.left);
+      const b = into(node.right);
+      return a === 'false' || b === 'false' ? 'false' : a ?? b;
+    }
+  }
+  if (t.isObjectLiteralExpression(node)) {
+    // The last property of a name wins, so read from the end.
+    for (const property of [...node.properties].reverse()) {
+      if (t.isSpreadAssignment(property)) {
+        const spread = into(property.expression);
+        if (spread !== undefined) return spread;
+        continue;
+      }
+      if (!(t.isPropertyAssignment(property) || t.isShorthandPropertyAssignment(property))) continue;
+      if (!property.name || !(t.isIdentifier(property.name) || t.isStringLiteral(property.name))) continue;
+      if (property.name.text !== 'lint') continue;
+      return t.isPropertyAssignment(property) ? into(property.initializer) : into(property.name);
+    }
+    return undefined;
+  }
+  if (t.isIdentifier(node)) {
+    if (node.text === 'undefined') return undefined;
+    const bound = boundTo(node, scan, bindings);
+    return bound?.value ? lintOption(bound.value, bound.scan, bindings, inside) : undefined;
+  }
+  return 'other';
+}
+
+/** Lines where the service calls core's `createMcpHandler` with tool linting enabled. */
+function mcpContractLines(scan: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const names = mcpFactoryNames(scan);
+  const lines: number[] = [];
+  if (names.size === 0) return lines;
+  walkNodes(scan.source.ast, (node) => {
+    if (!t.isCallExpression(node) || !names.has(callee(node) ?? '')) return;
+    const options = node.arguments[0];
+    if (options && lintOption(options, scan, bindings) === 'false') return;
+    lines.push(lineOf(node));
+  });
+  return lines;
+}
+
+/** Lines where core's MCP handler is made with event webhooks, which core then delivers. */
+function mcpWebhookLines(scan: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const names = mcpFactoryNames(scan);
+  const lines: number[] = [];
+  if (names.size === 0) return lines;
+  walkNodes(scan.source.ast, (node) => {
+    if (!t.isCallExpression(node) || !names.has(callee(node) ?? '')) return;
+    const options = node.arguments[0];
+    if (options && holds(options, ['eventOptions', 'webhooks'], scan, bindings)) lines.push(lineOf(node));
+  });
+  return lines;
+}
+
+const serviceAgentsLines = (scan: Scan): number[] => scan.imports
+  .filter((item) => item.module === '@agent-fabric/core/agent' && item.name === 'createServiceAgents')
+  .map((item) => item.line);
+
+/** True when code of the service, outside tests and scripts, takes core's `defineModelRoles`. */
+const definesModelRoles = ({ byFile }: Bindings): boolean => [...byFile.values()].some(({ source, imports }) =>
+  !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file) &&
+  imports.some((item) => item.name === 'defineModelRoles' && FABRIC_MODULE_RE.test(item.module)));
+
+/**
+ * Lines that call `resolveRole` in a service with core's model roles. The roles
+ * are often defined in one place and resolved in another, so the two are matched
+ * across the service, not by following the value.
+ */
+function modelRoleLines({ source }: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const lines: number[] = [];
+  walkNodes(source.ast, (node) => {
+    if (t.isCallExpression(node) && t.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'resolveRole') lines.push(lineOf(node));
+  });
+  return lines.length > 0 && definesModelRoles(bindings) ? lines : [];
+}
+
+/** Entries that a configuration of core also uses, beside an import of one of their names. */
+const CONFIGURED_USE: Readonly<Record<string, (scan: Scan, bindings: Bindings) => number[]>> = {
+  'webhook-delivery': mcpWebhookLines,
+  // Core's `createMcpHandler` lints its registered MCP tools with `lintTools` unless `lint: false`.
+  'mcp-contract': mcpContractLines,
+  // Core's agents, and `resolveRole` of core's model roles, call a role's model through `createFallbackLLM`.
+  'ai-fallback': (scan, bindings) => [...serviceAgentsLines(scan), ...modelRoleLines(scan, bindings)],
+  // Core's agents rank their knowledge entries with `createReranker` when the `reranker` role has a model.
+  reranking: serviceAgentsLines,
+};
 
 // ── browser code ───────────────────────────────────────────────────────────
 
@@ -1161,7 +2428,7 @@ function hasDirective({ ast }: Source, directive: string): boolean {
 }
 
 /** Directory, with a trailing slash, of the nearest `package.json` above a file; empty for the service itself. */
-function packageRoot(file: string, files: ReadonlySet<string>): string {
+export function packageRoot(file: string, files: ReadonlySet<string>): string {
   for (let dir = dirname(file); dir !== '.'; dir = dirname(dir)) {
     if (files.has(`${dir}/package.json`)) return `${dir}/`;
   }
@@ -1278,7 +2545,8 @@ function search(text: string, context: Context): AlignmentFinding[] | undefined 
   if (!detector) return undefined;
   // `safe-fetch` protects a server, so a fetch in the browser is no own version.
   // A browser button that asks the server to revoke is no own revocation either.
-  const browser = text === 'raw fetch()' || text === 'own session revocation' ? browserFiles(context.scans, context.files) : new Set<string>();
+  // A timer in the browser is no job runner.
+  const browser = text === 'raw fetch()' || text === 'own session revocation' || text === 'custom setInterval task loops' ? browserFiles(context.scans, context.files) : new Set<string>();
   // One finding per file and text is enough to act on.
   const readers = ENV_READER_TEXTS.has(text) ? context.readers : new Set<string>();
   return own.filter(({ source }) => !browser.has(source.file) && !readers.has(source.file)).flatMap((scan) => detector(scan).slice(0, 1).map((line) => at(scan.source.file, line)));
@@ -1498,7 +2766,7 @@ function sameRulesProblem(dir: string, file: string): string | undefined {
 
 // ── judging ────────────────────────────────────────────────────────────────
 
-function serviceName(dir: string): string {
+function declaredName(dir: string): string | undefined {
   const read = (file: string): string => {
     try {
       return readFileSync(join(dir, file), 'utf8');
@@ -1514,17 +2782,62 @@ function serviceName(dir: string): string {
   }
   return name ??
     /^module\s+(?:\S*\/)?(\S+)/m.exec(read('go.mod'))?.[1] ??
-    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1] ??
-    basename(resolve(dir));
+    /^name\s*=\s*["']([^"']+)["']/m.exec(read('pyproject.toml'))?.[1];
+}
+
+const serviceName = (dir: string): string => declaredName(dir) ?? basename(resolve(dir));
+
+// ── OAuth authorization server ─────────────────────────────────────────────
+
+/** Metadata (RFC 8414, OpenID Connect discovery) and the authorize and token endpoints. */
+const AUTHORIZATION_SERVER_PATH =
+  '\\/(?:\\.well-known\\/(?:oauth-authorization-server|openid-configuration)|(?:api\\/(?:v\\d+\\/)?)?oauth2?\\/(?:authorize|token))(?![\\w-])';
+const AUTHORIZATION_SERVER_PATH_RE = new RegExp(`^${AUTHORIZATION_SERVER_PATH}`);
+/** Go and Python are not parsed: a quoted path, with or without its method. Not a whole URL or a path joined onto one. */
+const AUTHORIZATION_SERVER_TEXT_RE = new RegExp(`(?<!\\+\\s*)["'\`](?:[A-Z]+ )?${AUTHORIZATION_SERVER_PATH}`);
+const OTHER_TEST_FILE_RE = /(?:_test\.(?:go|py)|(?:^|\/)test_[^/]*\.py)$/;
+
+/** The path is served here: declared, compared with a request path, or rewritten from. */
+function servesPath(node: ts.Node): boolean {
+  const t = getTs();
+  if (!AUTHORIZATION_SERVER_PATH_RE.test(literalText(node) ?? '')) return false;
+  const parent = node.parent;
+  return declaresRoute(node) || comparedWith(parent).includes(node as ts.Expression) ||
+    (t.isPropertyAssignment(parent) && parent.initializer === node && parent.name.getText() === 'source');
+}
+
+/** The first place where the service serves an authorization server endpoint. */
+function authorizationServer(dir: string, scans: readonly Scan[], files: readonly string[]): NoPlaceFacts['authorizationServer'] {
+  const running = (file: string): boolean => !TEST_PATH_RE.test(file) && !SCRIPT_PATH_RE.test(file);
+  const route: RouteSpec = { kind: 'api', pattern: AUTHORIZATION_SERVER_PATH_RE };
+  for (const scan of scans.filter(({ source }) => running(source.file))) {
+    const lines = matchingRouteLines(scan, route);
+    walkNodes(scan.source.ast, (node) => {
+      if (servesPath(node)) lines.push(scan.source.ast.getLineAndCharacterOfPosition(node.getStart()).line + 1);
+    });
+    if (lines.length > 0) return { file: scan.source.file, line: lines[0]! };
+  }
+  for (const file of files.filter((path) => SAME_RULES_EXTENSIONS.has(extname(path)) && running(path) && !OTHER_TEST_FILE_RE.test(path))) {
+    const index = readFileSync(join(dir, file), 'utf8').split('\n').findIndex((line) => AUTHORIZATION_SERVER_TEXT_RE.test(line));
+    if (index >= 0) return { file, line: index + 1 };
+  }
+  return undefined;
 }
 
 /** One state per catalogue entry, and what is wrong. */
-export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[], coreVersion?: string): AlignmentReport {
+export function checkAlignment(
+  dir: string,
+  catalogue: readonly CatalogueEntry[],
+  coreVersion?: string,
+  noPlaceAllow: readonly string[] = NO_PLACE_ALLOW,
+): AlignmentReport {
+  const allowNoPlace = new Set(noPlaceAllow);
   const files = collectFiles(dir);
   const hasPackageJson = files.includes('package.json');
   const scans = parseSources(dir, files).map((source) => ({ source, imports: importsOf(source) }));
   const answers = loadAnswers(dir);
   const errors = [...answers.errors];
+  for (const scan of scans) errors.push(...sourceParseErrors(scan.source));
   const processes = loadProcesses(dir);
   errors.push(...processes.errors.map((message) => `af-verify.json: ${message}`));
   const readers = new Set(processes.readers.keys());
@@ -1537,24 +2850,44 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
   }
 
   const signOn = signOnRoutes(dir, scans, files, errors);
+  const facts: NoPlaceFacts = { declaredName: declaredName(dir), authorizationServer: authorizationServer(dir, scans, files) };
+
+  const bindings: Bindings = {
+    byFile: new Map(scans.map((scan) => [scan.source.file, scan])),
+    known: new Set(scans.map((scan) => scan.source.file)),
+    allFiles: new Set(files),
+  };
 
   const entries = catalogue.map((entry): AlignmentItem => {
     const used = scans
       .filter(({ source }) =>
-        (entry.area === TEST_AREA || !TEST_PATH_RE.test(source.file)) &&
+        (entry.area === TEST_AREA || TEST_ALLOWED_IDS.has(entry.id) || !TEST_PATH_RE.test(source.file)) &&
         (SCRIPT_AREAS.has(entry.area) || !SCRIPT_PATH_RE.test(source.file)))
-      .flatMap(({ source, imports }) =>
-        imports.filter((item) => takes(entry, item)).slice(0, 1).map((item) => `${source.file}:${item.line}`));
+      .flatMap((scan) => {
+        const line = scan.imports.find((item) => takes(entry, item))?.line ??
+          (entry.id === 'mcp-client' ? assistantWithServers(scan.source, scan.imports) : undefined) ??
+          CONFIGURED_USE[entry.id]?.(scan, bindings)[0];
+        return line === undefined ? [] : [`${scan.source.file}:${line}`];
+      });
 
+    const context: Context = { dir, scans, files, entry, readers };
     const own: AlignmentFinding[] = [];
     const notSearched: string[] = [];
     for (const text of entry.replaces) {
-      const found = search(text, { dir, scans, files, entry, readers });
+      const found = search(text, context);
       if (found) own.push(...found);
       else notSearched.push(text);
     }
+    const extraWork = WORK_DETECTORS[entry.id]?.(context) ?? [];
+    for (const finding of extraWork) {
+      if (!own.some((existing) => existing.file === finding.file && existing.line === finding.line && existing.replaces === finding.replaces)) {
+        own.push(finding);
+      }
+    }
 
     const noPlace = answers.noPlace.get(entry.id);
+    const refusal = NO_PLACE_CONDITIONS[entry.id]?.(facts);
+    const noPlaceAllowed = noPlace !== undefined && allowNoPlace.has(entry.id) && refusal === undefined;
     const exception = answers.exceptions.get(entry.id);
     let sameRules = answers.sameRules.get(entry.id);
     if (sameRules) {
@@ -1565,10 +2898,18 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       }
     }
     const mustHave = entry.required || (Boolean(entry.everyService) && hasPackageJson);
+    const workPresent = own.length > 0 || (WORK_APPLICABLE[entry.id]?.(facts) ?? false);
+    const notApplicable = !mustHave && hasWorkRule(entry.id) && used.length === 0 && !workPresent && !sameRules;
     const item = (state: AlignmentState, more: Partial<AlignmentItem> = {}): AlignmentItem => ({
       id: entry.id, area: entry.area, required: entry.required, state, used, own, notSearched,
       ...(sameRules ? { sameRules } : {}), ...more,
     });
+
+    if (notApplicable) {
+      if (noPlace !== undefined) errors.push(`noPlace "${entry.id}" is not needed (no such work in service); remove it`);
+      if (exception !== undefined) errors.push(`exception for "${entry.id}" is not needed (no such work in service); remove it`);
+      return item('not-applicable');
+    }
 
     if (noPlace !== undefined) {
       if (exception) errors.push(`"${entry.id}" has both noPlace and an exception; keep one`);
@@ -1576,6 +2917,10 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
       if (mustHave) errors.push(`noPlace "${entry.id}" is a required entry; use it, or add an approved exception`);
       else if (used.length > 0) errors.push(`noPlace "${entry.id}" is in use (${used[0]}); remove it`);
       else if (own.length > 0) errors.push(`noPlace "${entry.id}" has an own version (${own[0]!.file}:${own[0]!.line}); remove it`);
+      else if (!noPlaceAllowed) {
+        const why = allowNoPlace.has(entry.id) ? refusal : 'is not on the reviewed allow-list';
+        errors.push(`noPlace "${entry.id}" ${why}; use the core part, or add an approved exception`);
+      }
     }
 
     // Missing sign-on routes are answered under the entry that brings the handlers.
@@ -1610,7 +2955,10 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
     }
     if (used.length > 0) return item('used');
     if (sameRules) return item('same-rules');
-    if (noPlace && !mustHave && !exception) return item('no-place', { reason: noPlace });
+    if (noPlace !== undefined && !mustHave && !exception) {
+      if (noPlaceAllowed) return item('no-place', { reason: noPlace });
+      return item('unanswered');
+    }
     const how = mustHave ? 'required: use it, or add an approved exception' : 'use it, or give alignment.noPlace a reason';
     errors.push(`unanswered "${entry.id}": ${how}. Applies when: ${entry.appliesWhen}`);
     return item('unanswered');
@@ -1627,7 +2975,7 @@ export function checkAlignment(dir: string, catalogue: readonly CatalogueEntry[]
 
 const COLUMNS: ReadonlyArray<[AlignmentState, string]> = [
   ['used', 'used'], ['own', 'own'], ['excepted', 'excepted'], ['no-place', 'no place'],
-  ['same-rules', 'same rules'], ['unanswered', 'unanswered'],
+  ['same-rules', 'same rules'], ['not-applicable', 'not applicable'], ['unanswered', 'unanswered'],
 ];
 
 export function formatAlignmentTable(report: AlignmentReport): string {
@@ -1718,7 +3066,7 @@ export function alignmentCheck(dir: string, options: AlignmentCheckOptions = {})
     });
     try {
       const { catalogue, version } = await loadCatalogue(dir);
-      const report = checkAlignment(dir, catalogue, version);
+      const report = checkAlignment(dir, catalogue, version, options.noPlaceAllow);
       if (options.reportFile) {
         mkdirSync(dirname(resolve(options.reportFile)), { recursive: true });
         writeFileSync(options.reportFile, `${JSON.stringify(report, null, 2)}\n`);

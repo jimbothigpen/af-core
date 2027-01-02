@@ -137,7 +137,11 @@ return;
 }
 if (t.isIdentifier(node)) {
 const value = constant(node);
-if (value) readList(value, declared, seen);
+if (value) {
+readList(value, declared, seen);
+return;
+}
+if (node.text === STANDARD_LIST) declared.standard = true;
 return;
 }
 if (!t.isArrayLiteralExpression(node)) return;

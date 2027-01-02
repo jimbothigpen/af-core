@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
+import { localStateWarning } from '@agent-fabric/core/config';
 import { pageMetadata } from '@agent-fabric/core/icons';
 import { AuthGate, type ApiKeyScopeOption } from '@agent-fabric/core/ui';
 import { SettingsPanel } from '@/components/settings-panel';
@@ -36,6 +37,10 @@ export default async function SettingsPage() {
   }
   // Only admins see the model sections; an unreachable database is no reason to hide the page.
   const noModel = user?.role === 'admin' && !(await hasAgentModel().catch(() => true));
+  const warning =
+    config.dbBackend === 'sqlite'
+      ? localStateWarning(process.env, { state: 'SQLite', instead: 'set DATABASE_URL to a PostgreSQL database' })
+      : undefined;
 
   return (
     <AuthGate>
@@ -48,6 +53,7 @@ export default async function SettingsPage() {
         authMethod={authMethod}
         scopes={API_KEY_SCOPE_OPTIONS}
         noModel={noModel}
+        warning={warning}
       />
     </AuthGate>
   );

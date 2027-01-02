@@ -28,6 +28,7 @@ export type {
   A2aHandlerOptions,
   A2aJsonRpcErrorCode,
   A2aMessage,
+  A2aMethodHandler,
   A2aPart,
   A2aRole,
   A2aSendMessageConfiguration,

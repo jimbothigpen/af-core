@@ -193,6 +193,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves cursor-paginated lists from SQL.',
     replaces: ['OFFSET/LIMIT pagination', 'custom base64 JSON cursor helpers'],
     required: false,
+    // Core's own paged lists: API keys and the audit log.
+    includedIn: [
+      'createApiKeyHandlers',
+      'createApiKeyRoutes',
+      'handleListApiKeys',
+      'createAuditRoutes',
+      'handleListAudit',
+    ],
   }),
   entry({
     id: 'db-text-filter',
@@ -263,6 +271,9 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
         'CORE_BOOL_ENV_VARS',
         'CORE_INT_ENV_VARS',
         'assertCoreEnv',
+        'LOCAL_STATE_TEST_ENV',
+        'localStateWarning',
+        'warnLocalStateInProduction',
         'getEnvBool',
         'getEnvBoolStrict',
         'getEnvInt',
@@ -306,6 +317,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service lets admins change its own settings at runtime.',
     replaces: ['custom /api/config or /api/settings routes', 'hand-built settings forms', 'custom /api/infra-settings routes'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'settings-store',
@@ -381,6 +393,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reads an existing bootstrap config file itself; createDbInfraStore already imports it. Nothing writes one.',
     replaces: ['custom bootstrap config file readers and writers', 'saved settings in a file or on a volume'],
     required: false,
+    includedIn: ['createDbInfraStore'],
   }),
 
   // ── contract ──────────────────────────────────────────────────────────────
@@ -696,6 +709,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service rate-limits requests in-process without Redis.',
     replaces: ['rate-limiter-flexible (memory)', 'Map<string, number[]> rate limiters'],
     required: false,
+    includedIn: ['createRateLimiter'],
   }),
 
   // ── mcp ───────────────────────────────────────────────────────────────────
@@ -969,7 +983,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/ops': ['UiDisabledError', 'assertUiEnabled', 'createUiGate', 'isApiOrSystemPath', 'isUiEnabled'],
     },
-    appliesWhen: 'The service serves a web UI that can be disabled via AF_UI_ENABLED.',
+    appliesWhen: 'The service serves a web UI that can be disabled via UI_ENABLED.',
     replaces: ['custom AF_UI_ENABLED middleware checks'],
     required: false,
   }),
@@ -1078,7 +1092,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/net': ['sendWebhook'],
     },
-    appliesWhen: 'The service delivers outbound signed webhook POST requests.',
+    appliesWhen: 'The service delivers outbound signed webhook POST requests, with its own calls or through createMcpHandler event webhooks.',
     replaces: ['custom webhook fetch + HMAC signing'],
     required: false,
   }),
@@ -1346,7 +1360,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
   entry({
     id: 'reranking',
     area: 'ai',
-    title: 'Fail-open document reranker',
+    title: 'Fail-open document reranker (/rerank models only)',
     exports: {
       '@agent-fabric/core/ai': [
         'MAX_RERANK_DOCS',
@@ -1359,6 +1373,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service reranks retrieved documents.',
     replaces: ['custom /rerank fetch wrappers'],
     required: false,
+    includedIn: ['rerankDocuments'],
   }),
   entry({
     id: 'text-chunking',
@@ -1389,6 +1404,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service runs an autonomous tool-calling LLM agent loop.',
     replaces: ['custom tool-calling while loops', '@langchain/langgraph'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'agent-sse',
@@ -1407,6 +1424,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service streams agent events over Server-Sent Events.',
     replaces: ['eventsource-parser', 'custom ReadableStream SSE encoders'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'agent-run-files',
@@ -1446,6 +1465,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes built-in agents that admins can toggle or customize with additional instructions.',
     replaces: ['hand-written agent definition registries and /api/agents routes'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
   entry({
     id: 'settings-agent',
@@ -1472,6 +1493,37 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes the admin settings assistant chat and proposal apply/reject endpoints.',
     replaces: ['custom settings chat endpoints and ad-hoc config diff appliers'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
+  }),
+  entry({
+    id: 'data-agent',
+    area: 'agent',
+    title: 'Built-in data agent with rights-gated tools, delete confirmation, one Assistant entry and one-call mounting, including protocol and A2A addresses',
+    exports: {
+      '@agent-fabric/core/agent': [
+        'DATA_AGENT_DEFINITION',
+        'DATA_AGENT_KEY',
+        'DATA_AGENT_VERSION',
+        'DEFAULT_DATA_AGENT_ACTION_TTL_MS',
+        'DataAgentForbiddenError',
+        'DataAgentPendingActionError',
+        'DataAgentToolError',
+        'actorCoversRight',
+        'buildDataAgentOpenApiRoutes',
+        'createAssistantEntryRoutes',
+        'createDataAgent',
+        'createDataAgentHandlers',
+        'createDataAgentRoutes',
+        'createServiceAgents',
+        'dataAgentDefinition',
+      ],
+    },
+    appliesWhen:
+      'The service gives its signed-in users a built-in data agent working with its own tools, limited to their rights and asking before deleting, behind the same Assistant as the settings agent, also over chat completions, AG-UI and A2A.',
+    replaces: ['per-service assistant chat loops with hand-rolled rights checks'],
+    required: false,
+    everyService: true,
   }),
 
   // ── a2a ───────────────────────────────────────────────────────────────────
@@ -1497,6 +1549,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service exposes an Agent-to-Agent (A2A) endpoint and Agent Card (for example af-task, af-msgs, af-rsch).',
     replaces: ['src/lib/a2a', '/.well-known/agent-card.json', 'POST /api/a2a', 'custom A2A JSON-RPC handlers'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
 
   // ── protocol ──────────────────────────────────────────────────────────────
@@ -1510,6 +1564,8 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service serves /api/v1/chat/completions, /api/v1/models, /api/ag-ui or /api/ag-ui/{mode}.',
     replaces: ['own routes for POST /api/v1/chat/completions', 'GET /api/v1/models', 'GET/POST /api/ag-ui and /api/ag-ui/{mode}', 'hand-rolled OpenAI and AG-UI SSE framing'],
     required: false,
+    everyService: true,
+    includedIn: ['createServiceAgents'],
   }),
 
   // ── ui / next / tailwind / icons ──────────────────────────────────────────
@@ -1731,6 +1787,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service has a UI: the Assistant page and the Agents settings section.',
     replaces: ['custom assistant chat panels', 'custom config diff proposal UIs', 'own settings assistants'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'ui-activity-list',
@@ -1985,6 +2042,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service uses @agent-fabric/models for document reranking or SystemOne classification.',
     replaces: ['custom rerank HTTP clients', 'custom fast-classifier LLM wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'model-specialists',
@@ -2009,6 +2067,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     appliesWhen: 'The service performs OCR, speech-to-text, or text-to-speech.',
     replaces: ['custom /audio/transcriptions, /audio/speech, and OCR fetch wrappers'],
     required: false,
+    everyService: true,
   }),
   entry({
     id: 'pii-guard',
@@ -2017,6 +2076,14 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/models': ['PiiUnavailableError', 'scrubPii'],
       '@agent-fabric/models/pii-guard': ['PiiUnavailableError', 'scrubPii'],
+      '@agent-fabric/core/ai': [
+        'PII_GUARD_SYSTEM_PROMPT',
+        'PiiUnavailableError',
+        'createPiiRestorer',
+        'parsePiiGuardReply',
+        'piiRestoreMapping',
+      ],
+      '@agent-fabric/core/agent': ['piiGuardFromRoles'],
     },
     appliesWhen: 'The service scrubs personally identifiable information from text before model or storage use.',
     replaces: ['custom regex PII redactors', 'presidio clients'],

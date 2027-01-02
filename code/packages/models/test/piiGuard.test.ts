@@ -1,5 +1,7 @@
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { STANDARD_MODEL_ROLES } from '@agent-fabric/core/ai';
+import { defineModelRoles } from '@agent-fabric/core/ai';
 import { PiiUnavailableError, scrubPii } from '../src/piiGuard.js';
 import { ModelSlotRunner, RoleCircuitBreaker, circuitKey, type RoleSlotConfig } from '../src/slotRunner.js';
 
@@ -29,16 +31,98 @@ function createRunner(options: {
 }
 
 describe('scrubPii', () => {
-  it.each([undefined, false])('fails closed for an empty enabled slot with failOpen=%s', async (failOpen) => {
+  it.each([undefined, false, true])('passes text through when no model is configured, failOpen=%s', async (failOpen) => {
     const fetchMock = vi.fn();
     const runner = createRunner({
       slot: { enabled: true, targets: [], failOpen },
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
-    await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    expect(await scrubPii('sensitive text', runner)).toEqual({
+      text: 'sensitive text', redacted: false, entityTypes: [], degraded: false,
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('passes text through for an unconfigured role of the standard catalogue', async () => {
+    const roles = defineModelRoles('probe', { env: {} });
+    const runner = createRunner({ slot: roles.getSlot('pii_guard') });
+
+    expect(await scrubPii('sensitive text', runner)).toMatchObject({ text: 'sensitive text', degraded: false });
+  });
+
+  it('refuses when the saved role setting cannot be read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const roles = defineModelRoles('probe', { env: {}, settings: { get: () => '{not json' } });
+    const fetchMock = vi.fn();
+    const runner = createRunner({
+      slot: roles.getSlot('pii_guard'),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  const savedRunner = (saved: unknown, fetchImpl: typeof fetch) => {
+    const roles = defineModelRoles('probe', { env: {}, settings: { get: () => JSON.stringify(saved) } });
+    return createRunner({ slot: roles.getSlot('pii_guard'), fetchImpl });
+  };
+  const malformed: Array<[string, unknown]> = [
+    ['a text', 'gateway::pii-1'],
+    ['an object', { modelKey: 'pii-1' }],
+    ['a number', 7],
+    ['null', null],
+    ['a list of texts', ['gateway::pii-1']],
+    ['a list of entries without modelKey', [{ model: 'pii-1' }, { modelKey: '  ' }]],
+    ['a list of null', [null]],
+  ];
+
+  it.each(malformed)('refuses when the saved targets are %s', async (_label, targets) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.fn();
+    const runner = savedRunner({ enabled: true, targets }, fetchMock as unknown as typeof fetch);
+
+    await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it.each(malformed)('passes degraded with saved failOpen=true when the saved targets are %s', async (_label, targets) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const runner = savedRunner({ enabled: true, targets, failOpen: true }, vi.fn() as unknown as typeof fetch);
+
+    expect(await scrubPii('sensitive text', runner)).toEqual({
+      text: 'sensitive text', redacted: false, entityTypes: [], degraded: true,
+    });
+    warn.mockRestore();
+  });
+
+  it.each([{ enabled: true, targets: [] }, { enabled: true }, { enabled: false, targets: [] }])(
+    'passes text through for the saved empty slot %j',
+    async (saved) => {
+      const runner = savedRunner(saved, vi.fn() as unknown as typeof fetch);
+
+      expect(await scrubPii('sensitive text', runner)).toMatchObject({ text: 'sensitive text', degraded: false });
+    },
+  );
+
+  it.each([null, 'gateway::other', { model: 'other' }])(
+    'uses the valid targets of a partly valid saved list with the entry %j',
+    async (invalid) => {
+      const fetchMock = vi.fn(async () =>
+        Response.json({ choices: [{ message: { content: '{"hadPii":false,"entityTypes":[]}' } }] }),
+      );
+      const runner = savedRunner(
+        { enabled: true, targets: [invalid, { modelKey: 'pii-1' }] },
+        fetchMock as unknown as typeof fetch,
+      );
+
+      expect(await scrubPii('sensitive text', runner)).toMatchObject({ degraded: false });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each([undefined, false])('fails closed when all targets fail with failOpen=%s', async (failOpen) => {
     const fetchMock = vi.fn(async () => new Response('down', { status: 503 }));
@@ -67,19 +151,6 @@ describe('scrubPii', () => {
     } else {
       await expect(scrubPii('sensitive text', runner)).rejects.toThrow(PiiUnavailableError);
     }
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('degrades for an empty enabled slot only when failOpen=true', async () => {
-    const fetchMock = vi.fn();
-    const runner = createRunner({
-      slot: { enabled: true, targets: [], failOpen: true },
-      fetchImpl: fetchMock as unknown as typeof fetch,
-    });
-
-    expect(await scrubPii('sensitive text', runner)).toEqual({
-      text: 'sensitive text', redacted: false, entityTypes: [], degraded: true,
-    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -435,5 +506,29 @@ describe('scrubPii', () => {
     expect(orderedModels).toEqual(['pii-ready']);
     expect(breaker.isOpen(circuitKey('pii_guard', { modelKey: 'pii-cooled' }))).toBe(true);
     expect(breaker.isOpen(circuitKey('pii_guard', { modelKey: 'pii-ready' }))).toBe(true);
+  });
+});
+
+describe('scrubPii restore mapping', () => {
+  const guard = (redactedText: string) =>
+    createRunner({
+      slot: { enabled: true, targets: [{ modelKey: 'pii-1' }], failOpen: false },
+      fetchImpl: (async () =>
+        Response.json({
+          choices: [{ message: { content: JSON.stringify({ hadPii: true, redactedText, entityTypes: ['EMAIL'] }) } }],
+        })) as unknown as typeof fetch,
+    });
+
+  it('maps each placeholder to its value, and does not serialise it with the result', async () => {
+    const result = await scrubPii('Mail jane.doe@example.com today', guard('Mail [EMAIL_1] today'));
+    expect(result.mapping).toEqual({ '[EMAIL_1]': 'jane.doe@example.com' });
+    expect(JSON.stringify(result)).not.toContain('jane.doe');
+    expect(inspect(result)).not.toContain('jane.doe');
+    expect(result).toEqual({ text: 'Mail [EMAIL_1] today', redacted: true, entityTypes: ['EMAIL'], degraded: false });
+  });
+
+  it('does not map a placeholder that the text already held', async () => {
+    const result = await scrubPii('[EMAIL_1] is jane.doe@example.com', guard('[EMAIL_1] is [EMAIL_1]'));
+    expect(result.mapping).toEqual({});
   });
 });

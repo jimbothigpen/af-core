@@ -224,35 +224,61 @@ export function ProvidersPanel({ api, types: ownTypes }: ProvidersPanelProps): R
               {providers.map((provider) => {
                 const models = providerModels(provider);
                 return (
-                  <li key={provider.id} data-provider={provider.id}>
-                    <div>
-                      <strong>{provider.name}</strong>
-                      <Button onClick={() => setEditor({ kind: 'edit', provider })}>Edit</Button>
-                      <Button onClick={() => setModelTarget(provider)}>Add model</Button>
-                      <Button
-                        onClick={() => {
-                          setRemoveError(null);
-                          setRemoveTarget(provider);
-                        }}
-                      >
-                        Remove provider
-                      </Button>
+                  <li
+                    key={provider.id}
+                    data-provider={provider.id}
+                    className="space-y-3 rounded-af border border-af-light-200 p-4 dark:border-af-dark-200"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <strong className="font-medium text-af-dark-primary dark:text-af-light-primary">
+                        {provider.name}
+                      </strong>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="secondary" size="sm" onClick={() => setEditor({ kind: 'edit', provider })}>
+                          Edit
+                        </Button>
+                        <Button variant="secondary" size="sm" onClick={() => setModelTarget(provider)}>
+                          Add model
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setRemoveError(null);
+                            setRemoveTarget(provider);
+                          }}
+                        >
+                          Remove provider
+                        </Button>
+                      </div>
                     </div>
-                    <ul>
-                      {models.map((model) => (
-                        <li key={`${model.type}:${model.key}`}>
-                          {model.name} ({model.type})
-                          <Button
-                            onClick={() => {
-                              setRemoveError(null);
-                              setModelRemoveTarget({ provider, key: model.key, type: model.type });
-                            }}
+                    {models.length > 0 ? (
+                      <ul className="space-y-2">
+                        {models.map((model) => (
+                          <li
+                            key={`${model.type}:${model.key}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-af border border-af-light-200 bg-af-light-primary px-3 py-2 text-sm dark:border-af-dark-200 dark:bg-af-dark-primary"
                           >
-                            Remove model
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
+                            <span>
+                              {model.name}{' '}
+                              <span className="text-xs text-af-dark-300 dark:text-af-light-300">
+                                ({model.type})
+                              </span>
+                            </span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                setRemoveError(null);
+                                setModelRemoveTarget({ provider, key: model.key, type: model.type });
+                              }}
+                            >
+                              Remove model
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </li>
                 );
               })}

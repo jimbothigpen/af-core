@@ -45,6 +45,8 @@ export interface AssistantChatProps {
   title?: string;
   /** Extra controls rendered in the header. */
   actions?: ReactNode;
+  /** Decisions on pending actions by action id; the tool activity shows them. */
+  decisions?: Readonly<Record<string, AssistantActionDecision>>;
   /** Rendered below the conversation, e.g. proposal cards. */
   children?: ReactNode;
   className?: string;
@@ -53,9 +55,34 @@ export interface AssistantChatProps {
 export interface AssistantToolActivity {
   id: string;
   name: string;
-  status: 'running' | 'ok' | 'error';
+  /** `pending`: nothing has run; the call waits for the person to confirm it. */
+  status: 'running' | 'ok' | 'error' | 'pending';
   output?: string;
   error?: string;
+  /** The action to confirm, when `status` is `pending`. */
+  actionId?: string;
+}
+
+/** What the person did with a pending action. */
+export type AssistantActionDecision = 'applied' | 'rejected' | 'expired' | 'failed';
+
+const DECIDED: Record<AssistantActionDecision, { status: string; label: string }> = {
+  applied: { status: 'ok', label: 'ok' },
+  rejected: { status: 'rejected', label: 'rejected, not run' },
+  expired: { status: 'expired', label: 'expired, not run' },
+  failed: { status: 'error', label: 'failed' },
+};
+
+/** The action id when a tool's output says that it only waits for confirmation. */
+function pendingActionId(output: string | undefined, tool: string): string | undefined {
+  try {
+    const parsed = JSON.parse(output ?? '') as { status?: unknown; actionId?: unknown; tool?: unknown } | null;
+    return parsed?.status === 'pending_confirmation' && parsed.tool === tool && typeof parsed.actionId === 'string'
+      ? parsed.actionId
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 interface AssistantTurn {
@@ -93,16 +120,17 @@ export function reduceAssistantChat(state: AssistantChatState, event: AgentEvent
     case 'tool_result':
       return {
         ...state,
-        tools: state.tools.map((tool) =>
-          tool.id === event.id
-            ? {
-                ...tool,
-                status: event.ok ? ('ok' as const) : ('error' as const),
-                ...(event.output !== undefined ? { output: event.output } : {}),
-                ...(event.error !== undefined ? { error: event.error } : {}),
-              }
-            : tool,
-        ),
+        tools: state.tools.map((tool) => {
+          if (tool.id !== event.id) return tool;
+          const actionId = event.ok ? pendingActionId(event.output, tool.name) : undefined;
+          return {
+            ...tool,
+            status: !event.ok ? ('error' as const) : actionId ? ('pending' as const) : ('ok' as const),
+            ...(actionId ? { actionId } : {}),
+            ...(event.output !== undefined ? { output: event.output } : {}),
+            ...(event.error !== undefined ? { error: event.error } : {}),
+          };
+        }),
       };
     case 'error':
       return { ...state, error: event.error, status: 'error' };
@@ -134,6 +162,7 @@ export function AssistantChat({
   placeholder = 'Ask the assistant…',
   title = 'Assistant',
   actions,
+  decisions,
   children,
   className,
 }: AssistantChatProps): ReactNode {
@@ -242,12 +271,18 @@ export function AssistantChat({
         ))}
         {chat.tools.length > 0 ? (
           <ul className="space-y-1 text-xs" aria-label="Tool activity">
-            {chat.tools.map((tool) => (
-              <li key={tool.id} data-tool-status={tool.status} className="rounded-af bg-af-light-100 px-2 py-1 dark:bg-af-dark-300">
-                <span className="font-mono">{tool.name}</span> — {tool.status}
-                {tool.error ? <span className="text-af-status-error"> ({tool.error})</span> : null}
-              </li>
-            ))}
+            {chat.tools.map((tool) => {
+              const decision = tool.actionId ? decisions?.[tool.actionId] : undefined;
+              const shown = decision
+                ? DECIDED[decision]
+                : { status: tool.status, label: tool.status === 'pending' ? 'waiting for confirmation' : tool.status };
+              return (
+                <li key={tool.id} data-tool-status={shown.status} className="rounded-af bg-af-light-100 px-2 py-1 dark:bg-af-dark-300">
+                  <span className="font-mono">{tool.name}</span> — {shown.label}
+                  {tool.error ? <span className="text-af-status-error"> ({tool.error})</span> : null}
+                </li>
+              );
+            })}
           </ul>
         ) : null}
         {children}

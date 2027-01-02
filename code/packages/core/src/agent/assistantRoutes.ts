@@ -12,9 +12,9 @@
  * with an audit row. Decisions are recorded in `af_agent_decisions`.
  */
 
+import { assertModelRoles, type AgentModelRoles } from './piiRun.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { createActor, normalizeTenantId, type Actor } from '../auth/actor.js';
 import { writeAuditLog, type AuditEntryInput, type AuditStore } from '../auth/audit.js';
 import { assertCsrf, type CsrfConfig } from '../auth/csrf.js';
@@ -24,11 +24,13 @@ import type { SettingType, SettingsSchema } from '../config/schema.js';
 import { applySettingsChanges } from '../config/settingsRoutes.js';
 import { mayConfigureService } from '../contract/rights.js';
 import type { DbClient } from '../db/client.js';
+import type { McpServerRegistry } from '../mcp/serverRegistry.js';
 import { readJsonWithLimit } from '../ops/bodyLimit.js';
 import { apiError } from '../ops/errors.js';
 import type { OpenApiRoute } from '../ops/openapi.js';
 import { isPublicError } from '../ops/publicErrorMark.js';
 import { json } from '../ops/response.js';
+import { MCP_TOOLS_INSTRUCTIONS, openAssistantMcpTools, whenBodyEnds, type AssistantMcpTools } from './assistantMcp.js';
 import { createBuiltInAgentRegistry } from './definitions.js';
 import {
   NoModelForRoleError,
@@ -41,6 +43,7 @@ import {
   type SettingsAgentDiff,
   type SettingsAgentProposal,
 } from './settingsAgent.js';
+import { paragraphsAroundTools } from './paragraphs.js';
 import { createSseResponse } from './sse.js';
 import type { AgentRunnerConfig } from './types.js';
 
@@ -63,7 +66,7 @@ export interface AssistantRoutesOptions {
   db: DbClient;
   schema: SettingsSchema;
   manager: ConfigManager;
-  modelRoles: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles: AgentModelRoles;
   authorize: AssistantAuthorize;
   audit: AuditStore | ((input: AuditEntryInput) => Promise<unknown> | unknown);
   modelRole?: string;
@@ -74,9 +77,17 @@ export interface AssistantRoutesOptions {
    * `<service>:config:write` is enough, as is the admin right.
    */
   service?: string;
+  /**
+   * The saved MCP servers (`createMcpServerRegistry`). When given, each chat gets
+   * the tools of the servers the signed-in person may use and has on, as far as
+   * a server declares them read-only.
+   */
+  mcpServers?: McpServerRegistry;
   basePath?: string;
   csrf?: CsrfConfig | false;
   maxBodyBytes?: number;
+  /** Called with the caller just before a model runs; a thrown `PublicError` (e.g. `429`) is the answer. */
+  beforeModelCall?: (actor: Actor) => Promise<void> | void;
   proposalTtlMs?: number;
   retentionDays?: number;
   now?: () => Date;
@@ -300,6 +311,11 @@ function resolveRetentionDays(options: AssistantRoutesOptions): number {
 }
 
 async function handleChat(request: Request, options: AssistantRoutesOptions): Promise<Response> {
+  let mcp: AssistantMcpTools | undefined;
+  const refuse = (response: Response): Response => {
+    mcp?.close();
+    return response;
+  };
   try {
     const actor = await authorizeAdmin(request, options, 'chat');
     if (actor instanceof Response) return actor;
@@ -325,15 +341,31 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
     const nowFn = options.now ?? (() => new Date());
     const safeInput = redactKnownSecrets(options.schema, options.manager, body.input.trim());
 
+    // Before any server is called: a refused message costs nothing.
+    await options.beforeModelCall?.(actor);
+
+    // Without a model the request is refused below, so no server is called.
+    if (options.mcpServers && options.modelRoles.resolveRole(options.modelRole ?? SETTINGS_AGENT_DEFINITION.modelRole)) {
+      mcp = await openAssistantMcpTools(options.mcpServers, actor, {
+        signal: request.signal,
+        onError: (error) => report(options, error, 'chat'),
+      });
+    }
+
     const agent = createSettingsAgent({
       schema: options.schema,
       manager: options.manager,
       modelRoles: options.modelRoles,
       modelRole: options.modelRole,
       env: options.env,
-      additionalInstructions: [options.additionalInstructions, saved.additionalInstructions]
+      additionalInstructions: [
+        options.additionalInstructions,
+        saved.additionalInstructions,
+        mcp?.tools.length ? MCP_TOOLS_INSTRUCTIONS : '',
+      ]
         .filter(Boolean)
         .join('\n\n'),
+      ...(mcp?.tools.length ? { mcpTools: mcp.tools } : {}),
       tenantId,
       onError: options.onError as AgentRunnerConfig['onError'],
     });
@@ -344,7 +376,7 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
       agentStream = agent.stream(safeInput, { signal: request.signal });
     } catch (err) {
       if (err instanceof NoModelForRoleError || isPublicError(err)) {
-        return errorResponse(options, err, 'chat');
+        return refuse(errorResponse(options, err, 'chat'));
       }
       throw err;
     }
@@ -353,6 +385,7 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
     const sseFrames = (async function* () {
       let latestProposal: StoredProposal | null = null;
       let hadError = false;
+      const paragraphs = paragraphsAroundTools();
 
       for await (const event of agentStream) {
         if (event.type === 'tool_result' && event.name === 'propose_config_diff' && event.ok && event.output) {
@@ -404,12 +437,14 @@ async function handleChat(request: Request, options: AssistantRoutesOptions): Pr
             };
           }
         }
-        yield { event: event.type, data: JSON.stringify(event) };
+        yield { event: event.type, data: JSON.stringify(paragraphs(event)) };
       }
     })();
 
-    return createSseResponse(sseFrames, { signal: request.signal });
+    const response = createSseResponse(sseFrames, { signal: request.signal });
+    return mcp ? whenBodyEnds(response, mcp.close) : response;
   } catch (error) {
+    mcp?.close();
     if (error instanceof Error && error.message) {
       const resolved = isPublicError(error) ? error : null;
       if (resolved) return errorResponse(options, resolved, 'chat');
@@ -552,6 +587,7 @@ async function handleReject(request: Request, id: string, options: AssistantRout
 }
 
 export function createAssistantHandlers(options: AssistantRoutesOptions): AssistantHandlers {
+  assertModelRoles('createAssistantHandlers', options.modelRoles);
   return {
     chat: (request) => handleChat(request, options),
     applyProposal: (request, id) => handleApply(request, id, options),
@@ -579,7 +615,12 @@ export function createAssistantRoutes(options: AssistantRoutesOptions): (request
         if (request.method !== 'POST') {
           return apiError(405, 'method_not_allowed', 'Method not allowed', { headers: { allow: 'POST' } });
         }
-        const id = decodeURIComponent(match[1]!);
+        let id: string;
+        try {
+          id = decodeURIComponent(match[1]!);
+        } catch {
+          return apiError(404, 'not_found', 'Not found', { headers: NO_STORE_HEADERS });
+        }
         return match[2] === 'apply'
           ? handlers.applyProposal(request, id)
           : handlers.rejectProposal(request, id);

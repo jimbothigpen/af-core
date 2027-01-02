@@ -156,7 +156,11 @@ describe.each([
     ]);
     expect(Object.values(body.roles).every((role) => role.targets.length === 0)).toBe(true);
     const chat = await (await routes.chat()).POST(request('POST', '/api/assistant/chat', session, { input: 'hello' }));
-    expect(((await chat.json()) as { error: string }).error).toBe('no_model_for_role');
+    expect(chat.status).toBe(409);
+    const reply = (await chat.json()) as { error: string; message: string };
+    expect(reply.error).toBe('no_model_for_role');
+    expect(reply.message).toContain('Configure a model in the Models section of Settings');
+    expect(reply.message).toContain('/settings?section=models');
   });
 
   it.skipIf(skip)('refuses callers without the admin right', async () => {
@@ -207,7 +211,9 @@ describe.each([
 
     const chatHandler = await routes.chat();
     expect((await chatHandler.POST(request('POST', '/api/assistant/chat', plain, { input: 'hello' }))).status).toBe(403);
-    const configChat = await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'hello' }));
+    // Without a data right only a message about settings is answered, by the settings agent.
+    expect((await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'hello' }))).status).toBe(403);
+    const configChat = await chatHandler.POST(request('POST', '/api/assistant/chat', configWrite, { input: 'Show the settings' }));
     expect(configChat.status).not.toBe(401);
     expect(configChat.status).not.toBe(403);
     expect(await configChat.json()).toMatchObject({ error: 'no_model_for_role' });

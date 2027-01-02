@@ -478,4 +478,88 @@ describe('stream completion with local HTTP server', () => {
       },
     );
   });
+
+  it('sends no reasoning fields when thinkingLevel is unset', async () => {
+    const { fetchImpl, calls } = captureFetch(() => jsonResponse(CHAT_RESPONSE));
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const model = new OpenAiChatModel(client, 'm');
+
+    await model.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    const body = JSON.parse(calls[0]!.init.body as string) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('chat_template_kwargs');
+  });
+
+  it('sends reasoning_effort and chat_template_kwargs when thinkingLevel is off', async () => {
+    const { fetchImpl, calls } = captureFetch(() => jsonResponse(CHAT_RESPONSE));
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const model = new OpenAiChatModel(client, 'm', { thinkingLevel: 'off' });
+
+    await model.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    const body = JSON.parse(calls[0]!.init.body as string) as Record<string, unknown>;
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+  });
+
+  it.each(['low', 'medium', 'high'] as const)(
+    'sends reasoning_effort=%s in complete and stream when thinkingLevel is set',
+    async (level) => {
+      const sse =
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+      const { fetchImpl, calls } = captureFetch((_url, init) => {
+        const body = JSON.parse(init.body as string) as { stream?: boolean };
+        return body.stream
+          ? new Response(sse, { headers: { 'content-type': 'text/event-stream' } })
+          : jsonResponse(CHAT_RESPONSE);
+      });
+      const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+      const model = new OpenAiChatModel(client, 'm', { thinkingLevel: level });
+
+      await model.complete({ messages: [{ role: 'user', content: 'hi' }] });
+      for await (const _chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+        // drain
+      }
+
+      expect(calls).toHaveLength(2);
+      for (const call of calls) {
+        const body = JSON.parse(call.init.body as string) as Record<string, unknown>;
+        expect(body.reasoning_effort).toBe(level);
+        expect(body).not.toHaveProperty('chat_template_kwargs');
+      }
+    },
+  );
+
+  it('drops reasoning fields and retries once on 400/422 naming reasoning or chat_template_kwargs', async () => {
+    const sse =
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    let attempt = 0;
+    const { fetchImpl, calls } = captureFetch((_url, init) => {
+      attempt += 1;
+      const body = JSON.parse(init.body as string) as { stream?: boolean };
+      if (attempt === 1) {
+        return jsonResponse({ error: { message: 'Unknown parameter: reasoning_effort' } }, { status: 400 });
+      }
+      if (attempt === 3) {
+        return jsonResponse({ error: { message: 'Extra inputs are not permitted: chat_template_kwargs' } }, { status: 422 });
+      }
+      return body.stream
+        ? new Response(sse, { headers: { 'content-type': 'text/event-stream' } })
+        : jsonResponse(CHAT_RESPONSE);
+    });
+    const client = createOpenAiClient({ baseUrl: 'http://localhost:8000/v1', apiKey: 'key', fetch: fetchImpl });
+    const model = new OpenAiChatModel(client, 'm', { thinkingLevel: 'off' });
+
+    await model.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    for await (const _chunk of model.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+      // drain
+    }
+
+    expect(calls).toHaveLength(4);
+    const retryCompleteBody = JSON.parse(calls[1]!.init.body as string) as Record<string, unknown>;
+    expect(retryCompleteBody).not.toHaveProperty('reasoning_effort');
+    expect(retryCompleteBody).not.toHaveProperty('chat_template_kwargs');
+    const retryStreamBody = JSON.parse(calls[3]!.init.body as string) as Record<string, unknown>;
+    expect(retryStreamBody).not.toHaveProperty('reasoning_effort');
+    expect(retryStreamBody).not.toHaveProperty('chat_template_kwargs');
+  });
 });

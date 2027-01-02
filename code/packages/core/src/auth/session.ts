@@ -25,6 +25,7 @@ import {
 } from './local.js';
 import { generateSessionId, hashSessionId, type SessionStore } from './sessionStore.js';
 import { base64UrlDecode, base64UrlEncode, getCookie, isPlainObject } from './util.js';
+import { redactDbError } from '../db/errors.js';
 
 export const SESSION_COOKIE_PREFIX = 'af_';
 export const SESSION_COOKIE_SUFFIX = '_session';
@@ -582,7 +583,7 @@ export function createLogoutHandler(
         if (onRevokeError) {
           onRevokeError(err);
         } else {
-          console.error('logout session revocation failed', err);
+          console.error('logout session revocation failed', redactDbError(err));
         }
         revocationFailed = true;
       }

@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ConnectionOptions } from 'node:tls';
 import { getEnvInt, getEnvOrFile } from '../config/env.js';
-import { assertLocalStateAllowed } from '../config/localState.js';
-import { assertHaTopology } from './topology.js';
+import { warnLocalStateInProduction } from '../config/localState.js';
+import { assertHaTopology, resolveCacheBackend } from './topology.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
@@ -16,15 +16,17 @@ import type {
   TransactionClient,
   WithTransactionOptions,
 } from './transaction.js';
+import { redactDbError } from './errors.js';
 
 /**
  * Dual-backend database client.
  *
  * PostgreSQL is the primary backend and is selected whenever `DATABASE_URL` is
  * present (inline or via `DATABASE_URL_FILE`) or `DB_BACKEND=postgres`. Only
- * when neither is configured does the standalone SQLite fallback activate, for
- * development and tests; with `NODE_ENV=production` it is refused. A PostgreSQL
- * deployment never opens — or even imports — the native SQLite driver.
+ * when neither is configured does the standalone SQLite fallback activate. A
+ * production process may run on SQLite; it warns that the data is lost with the
+ * container. A PostgreSQL deployment never opens — or even imports — the native
+ * SQLite driver.
  */
 
 export type DbBackend = 'postgres' | 'sqlite';
@@ -209,15 +211,16 @@ export function resolveSqlitePath(env: NodeJS.ProcessEnv = process.env, options:
   return resolve(/* turbopackIgnore: true */ join(dataDir, 'data', 'db.sqlite'));
 }
 
-const NO_SQLITE = 'The database would be SQLite because DATABASE_URL is not set. Set DATABASE_URL to a PostgreSQL database.';
+const SQLITE_IN_USE = { state: 'SQLite', instead: 'set DATABASE_URL to a PostgreSQL database' };
 
 /**
- * Start check for a service with a database: throws in production when the
- * settings select SQLite, so the service does not start on local disk.
- * `createDbClient` refuses it too.
+ * @deprecated Since 0.4.28 a production process may run on SQLite, so this refuses
+ * nothing: it logs the local-storage warning. Kept so that existing start code
+ * still builds; remove the call.
  */
 export function assertProductionDatabase(env: NodeJS.ProcessEnv = process.env): void {
-  if (env.NODE_ENV === 'production' && resolveBackend(env) === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
+  if (resolveBackend(env) !== 'sqlite') return;
+  warnLocalStateInProduction(env, SQLITE_IN_USE);
 }
 
 function parsePort(raw: string | number | undefined, source: string): number | undefined {
@@ -409,7 +412,7 @@ async function createPgClient<TSchema extends ServiceSchema>(
   const handlePoolError =
     options.onPoolError ??
     ((error: Error, role: 'primary' | 'read') => {
-      console.warn(`[db] ${role} pool error: ${error.message}`);
+      console.warn(`[db] ${role} pool error: ${redactDbError(error)}`);
     });
 
   const pool = new pg.Pool({ ...address, ...poolSettings });
@@ -511,9 +514,9 @@ export async function createDbClient<
   const env = options.env ?? process.env;
   const backend = resolveBackend(env, options);
   if (options.assertHa !== false) {
-    assertHaTopology({ backend, env });
+    assertHaTopology({ backend, cache: resolveCacheBackend(env), env });
   }
-  if (backend === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
+  if (backend === 'sqlite') warnLocalStateInProduction(env, SQLITE_IN_USE);
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
 }
 
@@ -610,7 +613,7 @@ export function createDbSingleton<
     try {
       await opened?.close();
     } catch (error) {
-      console.warn(`[db] close failed: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[db] close failed: ${redactDbError(error)}`);
     }
   }
 

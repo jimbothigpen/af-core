@@ -61,6 +61,62 @@ function mixed(): { root: string; web: string } {
   put(root, 'main.go', 'package main\n\nfunc main() {}\n');
   return { root, web };
 }
+/** A mixed-language repository whose root is a non-Node component with its own image and CI. */
+function nonNodeComponent(): { root: string; web: string } {
+  const { root, web } = mixed();
+  renameSync(join(web, 'Dockerfile'), join(root, 'Dockerfile'));
+  put(root, 'Dockerfile', [
+    '# syntax=docker/dockerfile:1.7',
+    'FROM golang:1.24-bookworm AS build',
+    'WORKDIR /src',
+    'COPY . .',
+    'RUN go build -o /out/scheduler ./cmd/scheduler',
+    '',
+    'FROM gcr.io/distroless/static-debian12:nonroot',
+    'COPY --from=build /out/scheduler /scheduler',
+    'LABEL org.opencontainers.image.version="$BUILD_VERSION" \\',
+    '      org.opencontainers.image.revision="$GIT_COMMIT" \\',
+    '      org.opencontainers.image.source="$SOURCE_URL"',
+    'EXPOSE 8080',
+    'ENTRYPOINT ["/scheduler"]',
+    '',
+  ].join('\n'));
+  put(root, '.github/workflows/ci.yml', [
+    'name: ci',
+    'on:',
+    '  push:',
+    "    branches: [main, 'batch/**']",
+    '  pull_request:',
+    'jobs:',
+    '  check:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: actions/checkout@v4',
+    '      - uses: actions/setup-go@v5',
+    '        with:',
+    "          go-version: '1.24'",
+    '      - run: go test ./...',
+    '      - uses: actions/setup-node@v4',
+    '        with:',
+    '          node-version: 26.14.0',
+    '          cache: npm',
+    '          cache-dependency-path: web/package-lock.json',
+    '      - run: npm ci',
+    '        working-directory: web',
+    '      - run: npm run lint',
+    '        working-directory: web',
+    '      - run: npm run typecheck',
+    '        working-directory: web',
+    '      - run: npm run build',
+    '        working-directory: web',
+    '      - run: npm test',
+    '        working-directory: web',
+    '      - run: npm run verify',
+    '        working-directory: web',
+    '',
+  ].join('\n'));
+  return { root, web };
+}
 const found = (report: RepoReport): string[] => report.findings.map((f) => `${f.rule} ${f.file}`);
 
 it('the template passes', () => {
@@ -204,6 +260,96 @@ describe('rule 9: addresses', () => {
     expect(checkRepo(dir).findings).toEqual([]);
   });
 
+  const agentsImport = "import { createServiceAgents } from '@agent-fabric/core/agent';\n";
+  const lib = `${agentsImport}const agents = createServiceAgents({} as never);
+export const listModels = (request: Request) => agents.models(request);
+export const other = () => new Response();
+export async function handle(address: 'models' | 'agentCard', request: Request) {
+  return agents[address](request);
+}
+`;
+  const models = 'src/app/api/v1/models/route.ts';
+
+  it.each([
+    ['directly', `${agentsImport}const agents = createServiceAgents({} as never);\nexport const GET = agents.models;\n`],
+    ['destructured', `${agentsImport}export const { models: GET } = createServiceAgents({} as never);\n`],
+    ['through a function of a local module', "export { listModels as GET } from '@/lib/agents';\n"],
+    ['by name through a local module', "import { handle } from '@/lib/agents';\nexport async function GET(r: Request) {\n  return handle('models', r);\n}\n"],
+  ])('accepts a handler of createServiceAgents taken %s', (_, route) => {
+    const dir = service();
+    put(dir, 'src/lib/agents.ts', lib);
+    put(dir, models, route);
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+
+  it.each([
+    ['nullish assignment', 'built ??= buildAgents();'],
+    ['guarded assignment', 'if (!built) built = buildAgents();'],
+  ])('accepts agents held by a let with %s', (_, assignment) => {
+    const dir = service();
+    put(dir, 'src/lib/agents.ts', `${agentsImport}
+async function buildAgents() { return { agents: createServiceAgents({}) }; }
+let built;
+export async function handle(address, request) {
+  ${assignment}
+  const { agents } = await built;
+  return agents[address](request);
+}
+`);
+    put(dir, models, "import { handle } from '@/lib/agents';\nexport const GET = (r) => handle('models', r);\n");
+    expect(checkRepo(dir).findings).toEqual([]);
+  });
+
+  it.each([
+    ['shadowed assignment', '{ let built; built ??= buildAgents(); }', 'return agents.models(request);'],
+    ['unused agents', 'built ??= buildAgents();', 'return new Response();'],
+    ['different holder', 'other ??= buildAgents();', 'return agents.models(request);'],
+  ])('flags lazy agents with %s', (_, assignment, response) => {
+    const dir = service();
+    put(dir, models, `${agentsImport}
+async function buildAgents() { return { agents: createServiceAgents({}) }; }
+let built;
+let other;
+export async function GET(request) {
+  ${assignment}
+  const { agents } = await built;
+  ${response}
+}
+`);
+    expect(found(checkRepo(dir))).toEqual([`9 ${models}`]);
+  });
+
+  it.each([
+    ['only imports createServiceAgents', `${agentsImport}export async function GET() {\n  return new Response();\n}\n`],
+    ['only imports the protocol handler', "import { createModelsHandler } from '@agent-fabric/core/protocol';\nexport async function GET() {\n  return new Response();\n}\n"],
+    ['creates the agents but answers itself', `${agentsImport}createServiceAgents({} as never);\nexport async function GET() {\n  return new Response();\n}\n`],
+    ['only imports the local module', "import { listModels } from '@/lib/agents';\nexport async function GET() {\n  return new Response();\n}\n"],
+    ['uses something else of the local module', "export { other as GET } from '@/lib/agents';\n"],
+    ['takes another address', "import { handle } from '@/lib/agents';\nexport const GET = (r: Request) => handle('agentCard', r);\n"],
+    ['takes a createServiceAgents of its own', "const createServiceAgents = () => ({ models: () => new Response() });\nexport const GET = createServiceAgents().models;\n"],
+    ['answers one of its methods itself', "export { listModels as GET } from '@/lib/agents';\nexport async function POST() {\n  return new Response();\n}\n"],
+  ])('flags a route that %s', (_, route) => {
+    const dir = service();
+    put(dir, 'src/lib/agents.ts', lib);
+    put(dir, models, route);
+    expect(found(checkRepo(dir))).toEqual([`9 ${models}`]);
+  });
+
+  it('accepts /api/a2a with own skills and methods from createServiceAgents, also for GET', () => {
+    const dir = service();
+    put(dir, 'src/app/api/a2a/route.ts', `${agentsImport}const agents = createServiceAgents({ a2a: { methods: { GetTask: { handler: () => null } } } } as never);
+export const GET = agents.a2a;
+export const POST = agents.a2a;
+`);
+    expect(found(checkRepo(dir))).toEqual([]);
+  });
+
+  it('flags /api/ag-ui/{mode} served by createServiceAgents, which does not serve it', () => {
+    const dir = service();
+    put(dir, 'src/app/api/ag-ui/[mode]/route.ts', `${agentsImport}export const POST = createServiceAgents({} as never).agui;\n`);
+    expect(found(checkRepo(dir))).toEqual(['9 src/app/api/ag-ui/[mode]/route.ts']);
+  });
+
   it('flags own implementations of the protocol addresses', () => {
     const dir = service();
     put(dir, 'src/app/api/v1/chat/completions/route.ts', 'export async function POST() {}\n');
@@ -334,10 +480,22 @@ describe('mixed-language repository', () => {
     expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['1 CHANGELOG.md']);
   });
 
-  it('checks the template CI at the repository root', () => {
+  it('judges a non-Node component at the repository root by what applies to it', () => {
+    const { root, web } = nonNodeComponent();
+    expect(checkRepo(web, { repoRoot: root })).toEqual({ findings: [], excepted: [], errors: [] });
+  });
+
+  it('allows an adapted CI workflow when the repository root is not a Node service', () => {
     const { root, web } = mixed();
     edit(root, '.github/workflows/ci.yml', 'npm run lint', 'npm run lint || true');
-    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['11 .github/workflows/ci.yml']);
+    expect(checkRepo(web, { repoRoot: root }).findings).toEqual([]);
+  });
+
+  it('still rejects a wrong image of the Node service in the code root', () => {
+    const { root, web } = mixed();
+    edit(web, 'Dockerfile', /FROM node:\S+/, 'FROM node:22-slim');
+    edit(web, 'Dockerfile', 'EXPOSE 3000', 'EXPOSE 8080');
+    expect(found(checkRepo(web, { repoRoot: root }))).toEqual(['4 Dockerfile', '4 Dockerfile']);
   });
 
   it('ignores a package.json at the repository root and reads the app manifest', () => {

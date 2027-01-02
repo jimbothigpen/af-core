@@ -137,14 +137,26 @@ function parseSavedSlot(raw: unknown, defaultFailOpen: boolean, settingKey: stri
     try {
       const parsed = JSON.parse(trimmed) as Partial<RoleSlot> | null;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const targets = Array.isArray(parsed.targets)
-          ? normalizeTargets(parsed.targets as RoleSlotTarget[])
-          : [];
-        return {
+        const saved: unknown = parsed.targets;
+        const entries: unknown[] = Array.isArray(saved) ? saved : [];
+        const targets = normalizeTargets(
+          entries.filter((entry) => entry !== null) as RoleSlotTarget[],
+        );
+        const slot: RoleSlot = {
           enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
           targets,
           failOpen: typeof parsed.failOpen === 'boolean' ? parsed.failOpen : defaultFailOpen,
         };
+        // No `targets` and an empty list mean "no model"; anything else without a usable entry is damaged.
+        const unreadable =
+          saved !== undefined && targets.length === 0 && !(Array.isArray(saved) && saved.length === 0);
+        if (unreadable) {
+          console.warn(`Invalid targets in saved role setting "${settingKey}"; no target used`);
+          slot.error = `Targets of saved role setting "${settingKey}" could not be read.`;
+          // A list holding null has always disabled the role.
+          if (entries.includes(null)) slot.enabled = false;
+        }
+        return slot;
       }
     } catch {
       // Fall through to invalidSavedSlot below.

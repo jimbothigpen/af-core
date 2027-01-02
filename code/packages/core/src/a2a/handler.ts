@@ -9,6 +9,7 @@ import { json } from '../ops/response.js';
 import {
   A2A_JSONRPC_ERROR_CODES,
   A2aError,
+  isA2aError,
   type A2aAuditEvent,
   type A2aAuthContext,
   type A2aHandler,
@@ -300,9 +301,9 @@ function createSseResponse(
         await produce(send);
       } catch (err) {
         ok = false;
-        errorCode = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        errorCode = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
         errorMessage = err instanceof Error ? err.message : 'Internal error';
-        const clientMessage = err instanceof A2aError ? err.message : 'Internal error';
+        const clientMessage = isA2aError(err) ? err.message : 'Internal error';
         safeEnqueue(
           `data: ${JSON.stringify({
             jsonrpc: '2.0',
@@ -362,6 +363,16 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
     skillMap.set(skill.id, skill);
   }
 
+  const methods = new Map(Object.entries(options.methods ?? {}));
+  const taskMethods = { GetTask: 'getTask', ListTasks: 'listTasks', CancelTask: 'cancelTask' } as const;
+  for (const name of methods.keys()) {
+    const answered =
+      Object.hasOwn(taskMethods, name) && options.tasks?.[taskMethods[name as keyof typeof taskMethods]] !== undefined;
+    if (answered || ['SendMessage', 'SendStreamingMessage', 'SubscribeToTask'].includes(name)) {
+      throw new Error(`A2A method is already answered: ${name}`);
+    }
+  }
+
   const logger: ErrorLogger = options.logger ?? createLogger('af-a2a');
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_JSON_BYTES;
   const streamingEnabled = options.streaming ?? true;
@@ -402,16 +413,71 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       return publicError(err, { logger });
     }
 
+    async function runAuthorize(info: {
+      method: string;
+      skillId?: string;
+      tenantId?: string;
+    }): Promise<{ ok: true; auth: A2aAuthContext } | { ok: false; response: Response }> {
+      try {
+        const authResult = await options.authorize(request, info);
+        if (authResult === null) {
+          return {
+            ok: false,
+            response: json(
+              { error: 'unauthorized', message: 'Authentication required' },
+              { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
+            ),
+          };
+        }
+        if ('allow' in authResult) {
+          if (!authResult.allow) {
+            const status = authResult.status ?? 403;
+            if (status === 401) {
+              return {
+                ok: false,
+                response: json(
+                  { error: authResult.code ?? 'unauthorized', message: authResult.message ?? 'Authentication required' },
+                  { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
+                ),
+              };
+            }
+            return {
+              ok: false,
+              response: apiError(403, authResult.code ?? 'forbidden', authResult.message ?? 'Forbidden'),
+            };
+          }
+          return { ok: true, auth: authResult.context ?? {} };
+        }
+        return { ok: true, auth: authResult };
+      } catch (err) {
+        if (isPublicError(err)) {
+          return { ok: false, response: publicError(err, { logger }) };
+        }
+        logger.error('A2A authorize failed', { error: err instanceof Error ? err.message : String(err) });
+        return {
+          ok: false,
+          response: json(
+            { error: 'authentication_unavailable', message: 'Authorization check failed' },
+            { status: 503, headers: { 'Retry-After': '5' } },
+          ),
+        };
+      }
+    }
+
     let parsedBody: unknown;
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
       parsedBody = JSON.parse(text);
     } catch {
+      const authCheck = await runAuthorize({ method: '' });
+      if (!authCheck.ok) return authCheck.response;
       return jsonRpcError(null, A2A_JSONRPC_ERROR_CODES.PARSE_ERROR, 'Parse error', 400);
     }
 
     const rpcCheck = jsonRpcRequestSchema.safeParse(parsedBody);
     if (!rpcCheck.success) {
+      const authCheck = await runAuthorize({ method: '' });
+      if (!authCheck.ok) return authCheck.response;
       const candidateId =
         parsedBody &&
         typeof parsedBody === 'object' &&
@@ -432,44 +498,13 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         ? (params as { tenant: string }).tenant
         : undefined;
 
-    let auth: A2aAuthContext;
-    try {
-      const authResult = await options.authorize(request, {
-        method,
-        ...(skillId ? { skillId } : {}),
-        ...(paramTenant ? { tenantId: paramTenant } : {}),
-      });
-      if (authResult === null) {
-        return json(
-          { error: 'unauthorized', message: 'Authentication required' },
-          { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
-        );
-      }
-      if ('allow' in authResult) {
-        if (!authResult.allow) {
-          const status = authResult.status ?? 403;
-          if (status === 401) {
-            return json(
-              { error: authResult.code ?? 'unauthorized', message: authResult.message ?? 'Authentication required' },
-              { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
-            );
-          }
-          return apiError(403, authResult.code ?? 'forbidden', authResult.message ?? 'Forbidden');
-        }
-        auth = authResult.context ?? {};
-      } else {
-        auth = authResult;
-      }
-    } catch (err) {
-      if (isPublicError(err)) {
-        return publicError(err, { logger });
-      }
-      logger.error('A2A authorize failed', { error: err instanceof Error ? err.message : String(err) });
-      return json(
-        { error: 'authentication_unavailable', message: 'Authorization check failed' },
-        { status: 503, headers: { 'Retry-After': '5' } },
-      );
-    }
+    const authCheck = await runAuthorize({
+      method,
+      ...(skillId ? { skillId } : {}),
+      ...(paramTenant ? { tenantId: paramTenant } : {}),
+    });
+    if (!authCheck.ok) return authCheck.response;
+    const auth = authCheck.auth;
 
     const authTenant = auth.tenantId ? normalizeTenantId(auth.tenantId) : undefined;
     if (authTenant && paramTenant && normalizeTenantId(paramTenant) !== authTenant) {
@@ -594,9 +629,9 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         });
         return jsonRpcResult(requestId, result);
       } catch (err) {
-        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-        const message = err instanceof A2aError ? err.message : 'Internal error';
-        if (!(err instanceof A2aError)) {
+        const code = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = isA2aError(err) ? err.message : 'Internal error';
+        if (!(isA2aError(err))) {
           logger.error('A2A skill handler failed', {
             skillId,
             error: err instanceof Error ? err.message : String(err),
@@ -614,7 +649,7 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
           errorCode: code,
           error: err instanceof Error ? err.message : String(err),
         });
-        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+        return jsonRpcError(requestId, code, message, 200, isA2aError(err) ? err.data : undefined);
       }
     }
 
@@ -678,8 +713,8 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       try {
         iterable = await subscribeToTask(paramsCheck.data, { ...baseContext, skillId: skillId ?? '' });
       } catch (err) {
-        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-        const message = err instanceof A2aError ? err.message : 'Internal error';
+        const code = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = isA2aError(err) ? err.message : 'Internal error';
         await emitAudit({
           action,
           method,
@@ -691,7 +726,7 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
           errorCode: code,
           error: err instanceof Error ? err.message : String(err),
         });
-        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+        return jsonRpcError(requestId, code, message, 200, isA2aError(err) ? err.data : undefined);
       }
 
       return createSseResponse(
@@ -712,9 +747,11 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       );
     }
 
-    if (method === 'GetTask' || method === 'ListTasks' || method === 'CancelTask') {
-      const taskOp =
-        method === 'GetTask'
+    const own = methods.get(method);
+    if (own || method === 'GetTask' || method === 'ListTasks' || method === 'CancelTask') {
+      const taskOp = own
+        ? async (given: Record<string, unknown>, context: A2aSkillContext) => (await own(given, context)) ?? null
+        : method === 'GetTask'
           ? options.tasks?.getTask
           : method === 'ListTasks'
             ? options.tasks?.listTasks
@@ -754,8 +791,8 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         });
         return jsonRpcResult(requestId, result);
       } catch (err) {
-        const code = err instanceof A2aError ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
-        const message = err instanceof A2aError ? err.message : 'Internal error';
+        const code = isA2aError(err) ? err.code : A2A_JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+        const message = isA2aError(err) ? err.message : 'Internal error';
         await emitAudit({
           action,
           method,
@@ -767,7 +804,7 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
           errorCode: code,
           error: err instanceof Error ? err.message : String(err),
         });
-        return jsonRpcError(requestId, code, message, 200, err instanceof A2aError ? err.data : undefined);
+        return jsonRpcError(requestId, code, message, 200, isA2aError(err) ? err.data : undefined);
       }
     }
 

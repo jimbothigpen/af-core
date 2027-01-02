@@ -100,6 +100,43 @@ expect(errors({
 `import { STANDARD_MODEL_ROLES, defineRoleCatalogue } from '${AI}';\n` +
 `export const roles = defineRoleCatalogue('af-x', [...STANDARD_MODEL_ROLES]);\n`,
 })).toBe('');
+expect(errors({
+'src/lib/models.ts':
+`import { STANDARD_MODEL_ROLES, defineRoleCatalogue } from '${AI}';\n` +
+`export const roles = defineRoleCatalogue('af-x', STANDARD_MODEL_ROLES);\n`,
+})).toBe('');
+expect(errors({
+'src/lib/models.ts':
+`import { STANDARD_MODEL_ROLES, defineRoleCatalogue } from '${AI}';\n` +
+`const list = STANDARD_MODEL_ROLES;\n` +
+`export const roles = defineRoleCatalogue('af-x', list);\n`,
+})).toBe('');
+expect(errors({
+'src/lib/models.ts':
+`import { STANDARD_MODEL_ROLES, defineRoleCatalogue } from '${AI}';\n` +
+`const list = STANDARD_MODEL_ROLES;\n` +
+`export const roles = defineRoleCatalogue('af-x', [...list, { key: 'own', name: 'own', category: 'chat', description: 'x' }]);\n`,
+})).toBe('');
+});
+
+it('still fails when a local const named STANDARD_MODEL_ROLES or a local const list omits roles', () => {
+const shadowed = errors({
+'src/lib/models.ts':
+`import { defineRoleCatalogue } from '${AI}';\n` +
+`const STANDARD_MODEL_ROLES = [{ key: 'agent', name: 'agent', category: 'chat', description: 'x' }];\n` +
+`export const roles = defineRoleCatalogue('af-x', STANDARD_MODEL_ROLES);\n`,
+});
+expect(shadowed).toContain('no standard model role "utility"');
+expect(shadowed).not.toContain('no standard model role "agent"');
+
+const local = errors({
+'src/lib/models.ts':
+`import { defineRoleCatalogue } from '${AI}';\n` +
+`const list = [{ key: 'agent', name: 'agent', category: 'chat', description: 'x' }];\n` +
+`export const roles = defineRoleCatalogue('af-x', list);\n`,
+});
+expect(local).toContain('no standard model role "utility"');
+expect(local).not.toContain('no standard model role "agent"');
 });
 
 it('passes a catalogue of every standard key and one own role', () => {

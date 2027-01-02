@@ -1,4 +1,3 @@
-import { warnLocalStateTestSwitch } from './localState.js';
 import { getEnvBool, getEnvInt } from './env.js';
 
 export function getOpenAiTimeoutMs(env: NodeJS.ProcessEnv = process.env, fallback = 60_000): number {
@@ -70,5 +69,4 @@ export function assertCoreEnv(env: NodeJS.ProcessEnv = process.env): void {
   if (errors.length > 0) {
     throw new Error(`Invalid core environment settings: ${errors.join('; ')}`);
   }
-  warnLocalStateTestSwitch(env);
 }

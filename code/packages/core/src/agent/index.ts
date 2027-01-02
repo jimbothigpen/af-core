@@ -56,6 +56,28 @@ export type {
 } from './definitionRoutes.js';
 
 export {
+  DATA_AGENT_DEFINITION,
+  DATA_AGENT_KEY,
+  DATA_AGENT_VERSION,
+  DataAgentForbiddenError,
+  DataAgentPendingActionError,
+  DataAgentToolError,
+  actorCoversRight,
+  createDataAgent,
+  dataAgentDefinition,
+} from './dataAgent.js';
+export type {
+  DataAgentActor,
+  DataAgentConfirmedAction,
+  DataAgentDefinitionOptions,
+  DataAgentOptions,
+  DataAgentPendingAction,
+  DataAgentRunner,
+  DataAgentRunResult,
+  DataAgentToolRight,
+} from './dataAgent.js';
+
+export {
   NoModelForRoleError,
   SETTINGS_AGENT_DEFINITION,
   SETTINGS_AGENT_KEY,
@@ -87,6 +109,40 @@ export type {
   AssistantRouteAction,
   AssistantRoutesOptions,
 } from './assistantRoutes.js';
+
+export {
+  DEFAULT_DATA_AGENT_ACTION_TTL_MS,
+  buildDataAgentOpenApiRoutes,
+  createDataAgentHandlers,
+  createDataAgentRoutes,
+} from './dataAgentRoutes.js';
+export type {
+  DataAgentAuthorize,
+  DataAgentHandlers,
+  DataAgentOpenApiOptions,
+  DataAgentRouteAction,
+  DataAgentRoutesOptions,
+} from './dataAgentRoutes.js';
+
+export { createAssistantEntryRoutes } from './assistantEntryRoutes.js';
+export type { AssistantEntryRoutesOptions } from './assistantEntryRoutes.js';
+
+export { createServiceAgents } from './serviceAgents.js';
+export type {
+  ServiceAgents,
+  ServiceAgentsAction,
+  ServiceAgentsModelRoles,
+  ServiceAgentsOptions,
+  ServiceAgentsRateLimit,
+} from './serviceAgents.js';
+
+export type {
+  ServiceA2aActor,
+  ServiceA2aContext,
+  ServiceA2aMethod,
+  ServiceA2aOptions,
+  ServiceA2aSkill,
+} from './serviceA2a.js';
 
 export {
   SSE_HEADERS,
@@ -130,6 +186,7 @@ export type {
   AgentStepTrace,
   AgentStream,
   AgentTool,
+  AgentToolActor,
   AgentToolContext,
   AgentToolResult,
   ChatMessage,
@@ -138,4 +195,5 @@ export type {
   ChatToolDefinition,
   McpToolClient,
   TokenUsage,
-} from './types.js';
+} from './types.js';export { piiGuardFromRoles } from './piiRun.js';
+export type { AgentModelRoles, AgentPiiGuard, AgentRoutesModelRoles } from './piiRun.js';

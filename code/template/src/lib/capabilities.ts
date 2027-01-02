@@ -18,6 +18,9 @@ import { config } from './server';
 
 export const TEMPLATE_SCOPES: readonly CapabilitiesScope[] = [
   { name: 'template:admin', description: 'Read and change settings, providers, model roles and MCP servers (admin).' },
+  { name: 'template:data:read', description: 'Use the Assistant and let it read examples.' },
+  { name: 'template:data:write', description: 'Let the Assistant create examples.' },
+  { name: 'template:data:delete', description: 'Let the Assistant delete examples, after confirmation.' },
   { name: 'template:capabilities:read', description: 'Read template health, capabilities, and status metadata.' },
   { name: 'template:mcp:run', description: 'Invoke template MCP tools over POST /api/mcp.' },
   { name: 'template:preferences:read', description: 'Read the own preferences of the key owner.' },

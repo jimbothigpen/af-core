@@ -161,6 +161,7 @@ export type {
   AssistantChatProps,
   AssistantChatState,
   AssistantChatTransport,
+  AssistantActionDecision,
   AssistantToolActivity,
 } from './assistant-chat.js';
 

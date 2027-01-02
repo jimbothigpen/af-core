@@ -7,8 +7,8 @@
  * untrusted data.
  */
 
+import { assertModelRoles, piiGuardFromRoles, type AgentModelRoles } from './piiRun.js';
 import { z } from 'zod';
-import type { RoleCatalogue } from '../ai/roleSettings.js';
 import { getEnvOrFile } from '../config/env.js';
 import { REDACTED, redactDocumentLeaves, type ConfigManager } from '../config/manager.js';
 import type { SettingType, SettingsSchema } from '../config/schema.js';
@@ -86,7 +86,7 @@ export interface SettingsAgentProposal {
 export interface SettingsAgentOptions {
   schema: SettingsSchema;
   manager: ConfigManager;
-  modelRoles: Pick<RoleCatalogue<string>, 'resolveRole'>;
+  modelRoles: AgentModelRoles;
   modelRole?: string;
   env?: NodeJS.ProcessEnv;
   additionalInstructions?: string;
@@ -95,6 +95,8 @@ export interface SettingsAgentOptions {
   tenantId?: string;
   logger?: Logger;
   onError?: AgentRunnerConfig['onError'];
+  /** Tools of external MCP servers (see `loadMcpTools`), beside the settings tools. */
+  mcpTools?: readonly AgentTool[];
 }
 
 function settingSource(
@@ -246,6 +248,7 @@ function validateProposedValue(type: SettingType, after: string, options?: reado
  * tools and `propose_config_diff`. No tool writes to configuration.
  */
 export function createSettingsAgent(options: SettingsAgentOptions): ResumableAgentRunner {
+  assertModelRoles('createSettingsAgent', options.modelRoles);
   const { schema, manager, modelRoles } = options;
   const env = options.env ?? process.env;
   const modelRole = options.modelRole ?? SETTINGS_AGENT_DEFINITION.modelRole;
@@ -362,6 +365,8 @@ export function createSettingsAgent(options: SettingsAgentOptions): ResumableAge
       options.additionalInstructions,
     ),
     tools: [listSettingsTool, readSettingTool, proposeConfigDiffTool],
+    piiGuard: () => piiGuardFromRoles(modelRoles),
+    ...(options.mcpTools ? { mcpTools: options.mcpTools } : {}),
     maxSteps: options.maxSteps ?? 8,
     timeoutMs: options.timeoutMs ?? 60_000,
     ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),

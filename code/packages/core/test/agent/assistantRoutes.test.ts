@@ -174,6 +174,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         env: opts.configured === false ? {} : { AF_SVC_ROLE_AGENT: 'fake::fake-model' },
       });
       const modelRoles = {
+        getSlot: () => ({ enabled: false, targets: [], failOpen: false }),
+        resolveReranker: () => undefined,
         resolveRole: (role: string) =>
           roles.resolveRole(role as 'agent', {
             createModel: () => new OpenAiChatModel(createOpenAiClient({ baseUrl, apiKey: 'fake-key' }), 'fake-model'),
@@ -304,8 +306,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         }),
       );
       expect(res.status).toBe(409);
-      const body = await res.json();
-      expect(body.message).toMatch(/models/i);
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe('no_model_for_role');
+      expect(body.message).toContain('Configure a model in the Models section of Settings');
+      expect(body.message).toContain('/settings?section=models');
     });
 
     const chat = (route: (request: Request) => Promise<Response>) =>
@@ -681,6 +685,16 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(doc.paths['/api/assistant/chat']?.post).toBeTruthy();
       expect(doc.paths['/api/assistant/proposals/{id}/apply']?.post).toBeTruthy();
       expect(doc.paths['/api/assistant/proposals/{id}/reject']?.post).toBeTruthy();
+    });
+
+    it('answers 404 instead of throwing on a malformed percent-encoded proposal id', async () => {
+      const { route } = setup('http://127.0.0.1:1', { service: 'svc', authorize: scoped() });
+      for (const path of ['/proposals/%ZZ/apply', '/proposals/%ZZ/reject']) {
+        const response = await route(post(path, 'svc:config:write'));
+        expect(response.status).toBe(404);
+        const body = (await response.json()) as { error: string };
+        expect(body.error).toBe('not_found');
+      }
     });
   });
 }

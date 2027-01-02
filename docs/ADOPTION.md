@@ -10,9 +10,12 @@ Follow the [service standard](./adoption/service-standard.md) for the thirteen n
 
 ## Order of work
 
+- [Run a service alone](./adoption/standalone.md).
+- [Standalone core dependency inventory](./adoption/standalone-core-parts.md).
+
 Adopt the shared modules in this order so each layer builds on the previous one:
 
-- **No persistent disk (breaking)**: PostgreSQL and S3 in production — [docs/adoption/upgrade-no-persistent-disk.md](./adoption/upgrade-no-persistent-disk.md)
+- **Production local storage (0.4.28)**: SQLite and local blobs, no required volume, optional persistence and external backends — [docs/adoption/upgrade-no-persistent-disk.md](./adoption/upgrade-no-persistent-disk.md)
 0. **Upgrading from 0.3 to 0.4** — [docs/adoption/upgrade-0.4.md](./adoption/upgrade-0.4.md)
    Every breaking change in `0.4.0` in the order a service developer meets it, from install through models.
    - **Upgrading from 0.4.5 to 0.4.6** — [docs/adoption/upgrade-0.4.5-to-0.4.6.md](./adoption/upgrade-0.4.5-to-0.4.6.md)
@@ -29,6 +32,10 @@ Adopt the shared modules in this order so each layer builds on the previous one:
      What a service changes from `0.4.10` to `0.4.11`.
    - **Upgrading from 0.4.26 to 0.4.27** — [docs/adoption/upgrade-0.4.26-to-0.4.27.md](./adoption/upgrade-0.4.26-to-0.4.27.md)
      Every standard settings section is required (breaking).
+   - **Upgrading from 0.4.27 to 0.4.28** — [docs/adoption/upgrade-0.4.27-to-0.4.28.md](./adoption/upgrade-0.4.27-to-0.4.28.md)
+     Embedded agents, model settings, one Assistant for every signed-in person,
+     rerank models only and an optional PII guard.
+     The Assistant can [use the saved MCP servers](./adoption/upgrade-0.4.27-to-0.4.28.md#saved-mcp-servers-in-the-assistant).
 1. **Settings, Secrets, Database, Migrations, and Audit** — [docs/adoption/settings-data.md](./adoption/settings-data.md)
    Replace per-service configuration loaders, secret encryption, database pool wiring, schema migrations (`coreMigrations`), and audit log routes.
    - **Database Schema Conventions** — [docs/adoption/database.md](./adoption/database.md)

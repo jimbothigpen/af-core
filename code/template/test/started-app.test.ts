@@ -6,7 +6,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 const templateDir = fileURLToPath(new URL('..', import.meta.url));
 const hasNextBuild = existsSync(join(templateDir, '.next'));
@@ -118,7 +118,7 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     }
   }, 30_000);
 
-  it('does not start on SQLite in production and names DATABASE_URL', async () => {
+  it('starts on SQLite in production and warns about persistence', async () => {
     const port = await getFreePort();
     const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-refused-'));
     const child = startNextApp(port, { DATA_DIR: tempDir });
@@ -126,9 +126,10 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     child.stderr!.on('data', (chunk: Buffer) => { output += String(chunk); });
     child.stdout!.on('data', (chunk: Buffer) => { output += String(chunk); });
     try {
-      await vi.waitFor(() => expect(output).toContain('DATABASE_URL'), { timeout: 20_000, interval: 100 });
-      const status = await fetch(`http://127.0.0.1:${port}/api/ready`).then((res) => res.status, () => 0);
-      expect(status).not.toBe(200);
+      const response = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (res) => res.status === 200);
+      expect(await response.json()).toMatchObject({ status: 'ready' });
+      expect(output).toContain('SQLite');
+      expect(output).toContain('volume');
     } finally {
       await stopChild(child);
       rmSync(tempDir, { recursive: true, force: true });
@@ -140,7 +141,7 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     async () => {
       const port = await getFreePort();
       const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-sqlite-'));
-      const child = startNextApp(port, { DATA_DIR: tempDir, AF_TEST_ALLOW_LOCAL_STATE: 'true' });
+      const child = startNextApp(port, { DATA_DIR: tempDir });
       try {
         const res = await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
         expect(res.status).toBe(200);
@@ -184,7 +185,7 @@ describe.skipIf(!hasNextBuild)('started Next.js app (.next missing skips)', () =
     async () => {
       const port = await getFreePort();
       const tempDir = mkdtempSync(join(tmpdir(), 'af-template-started-home-'));
-      const child = startNextApp(port, { DATA_DIR: tempDir, AF_TEST_ALLOW_LOCAL_STATE: 'true' });
+      const child = startNextApp(port, { DATA_DIR: tempDir });
       try {
         await pollReady(`http://127.0.0.1:${port}/api/ready`, child, (r) => r.status === 200, 20_000);
         const res = await fetch(`http://127.0.0.1:${port}/`);

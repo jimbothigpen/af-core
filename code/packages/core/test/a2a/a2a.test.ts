@@ -246,6 +246,74 @@ describe('@agent-fabric/core/a2a', () => {
     });
   });
 
+  it('refuses anonymous and bad-key callers before answering 400 on empty, non-JSON, or non-JSON-RPC bodies', async () => {
+    const skills = createExampleSkills();
+    const invalidBodies = ['', 'not json', JSON.stringify({ jsonrpc: '1.0', id: 'bad-rpc', method: 'SendMessage' })];
+
+    const anonHandler = createA2aHandler({
+      skills,
+      authorize: async () => null,
+    });
+    for (const body of invalidBodies) {
+      const res = await anonHandler(
+        new Request('https://example.test/api/a2a', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        }),
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers.get('www-authenticate')).toContain('Bearer');
+    }
+
+    const badKeyHandler = createA2aHandler({
+      skills,
+      authorize: async () => ({ allow: false, status: 403, code: 'forbidden', message: 'Invalid API key' }),
+    });
+    for (const body of invalidBodies) {
+      const res = await badKeyHandler(
+        new Request('https://example.test/api/a2a', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer bad-key' },
+          body,
+        }),
+      );
+      expect(res.status).toBe(403);
+    }
+
+    const okHandler = createA2aHandler({
+      skills,
+      authorize: async () => ({ subject: 'user-1' }),
+    });
+    const emptyRes = await okHandler(
+      new Request('https://example.test/api/a2a', { method: 'POST', body: '' }),
+    );
+    expect(emptyRes.status).toBe(400);
+    expect(await emptyRes.json()).toMatchObject({
+      error: { code: A2A_JSONRPC_ERROR_CODES.PARSE_ERROR },
+    });
+
+    const nonJsonRes = await okHandler(
+      new Request('https://example.test/api/a2a', { method: 'POST', body: 'not json' }),
+    );
+    expect(nonJsonRes.status).toBe(400);
+    expect(await nonJsonRes.json()).toMatchObject({
+      error: { code: A2A_JSONRPC_ERROR_CODES.PARSE_ERROR },
+    });
+
+    const nonRpcRes = await okHandler(
+      new Request('https://example.test/api/a2a', {
+        method: 'POST',
+        body: JSON.stringify({ jsonrpc: '1.0', id: 'bad-rpc', method: 'SendMessage' }),
+      }),
+    );
+    expect(nonRpcRes.status).toBe(400);
+    expect(await nonRpcRes.json()).toMatchObject({
+      id: 'bad-rpc',
+      error: { code: A2A_JSONRPC_ERROR_CODES.INVALID_REQUEST },
+    });
+  });
+
   it('rejects callers without right (401/403) and rejects oversized bodies (413)', async () => {
     const skills = createExampleSkills();
     skills[0] = { ...skills[0]!, scopes: ['example:write'] };
@@ -586,5 +654,38 @@ describe('@agent-fabric/core/a2a', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(auditsCancel).toHaveLength(1);
     expect(auditsCancel[0]).toMatchObject({ ok: true, action: 'a2a.task.subscribe' });
+  });
+
+  it('dispatches the methods of a service and refuses core method names', async () => {
+    const skills = createExampleSkills();
+    const authorize = () => ({ subject: 'uma', tenantId: 'acme' });
+    const handler = createA2aHandler({
+      skills,
+      authorize,
+      methods: { 'tasks/get': (params, context) => ({ params, tenant: context.tenantId }), 'tasks/none': () => undefined },
+    });
+    const call = (method: string) =>
+      handler(
+        new Request('https://example.test/api/a2a', {
+          method: 'POST',
+          body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, params: { id: 't1' } }),
+        }),
+      ).then((response) => response.json());
+
+    expect(await call('tasks/get')).toEqual({ jsonrpc: '2.0', id: 7, result: { params: { id: 't1' }, tenant: 'acme' } });
+    expect(await call('tasks/none')).toEqual({ jsonrpc: '2.0', id: 7, result: null });
+    expect(await call('toString')).toMatchObject({ error: { code: A2A_JSONRPC_ERROR_CODES.METHOD_NOT_FOUND } });
+
+    for (const name of ['SendMessage', 'SendStreamingMessage', 'SubscribeToTask']) {
+      expect(() => createA2aHandler({ skills, authorize, methods: { [name]: () => null } })).toThrow(name);
+    }
+    expect(() =>
+      createA2aHandler({
+        skills,
+        authorize,
+        methods: { GetTask: () => null },
+        tasks: { getTask: () => { throw new Error('unused'); } },
+      }),
+    ).toThrow('GetTask');
   });
 });

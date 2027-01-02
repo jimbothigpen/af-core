@@ -59,6 +59,8 @@ Redis settings saved on the settings page are kept in the database, also encrypt
 
 ## Pages & Navigation
 
+`createServiceAgents` (`src/lib/assistant.ts`) serves the Assistant, `/api/agents`, `/api/v1/chat/completions`, `/api/v1/models`, `/api/ag-ui`, `/api/a2a` and `/.well-known/agent-card.json`, with the example tools and knowledge of `src/lib/examples.ts`. Every signed-in person may use the examples; a delete has to be confirmed. An API key needs `template:data:read|write|delete`.
+
 `/`, `/users`, `/settings`, and `/assistant` are wrapped in `AuthGate`, and `ServiceShell` is omitted when signed out so visitors on `/login` see no navigation menu. `/settings` renders the shared `SettingsPage` with direct `?section=` links for `auth` (Sign-in), `preferences`, `api-keys` (API Keys) and, for admins, `general`, `providers`, `models`, `agents`, `mcp-servers` and `audit` (Audit Log), and `TemplateShell` provides the single Settings entry in the sidebar footer. API keys and audit listing are served by `GET/POST /api/keys`, `DELETE /api/keys/:id`, and `GET /api/audit`.
 
 ## Development / Tests

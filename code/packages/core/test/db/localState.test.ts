@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertCoreEnv } from '../../src/config/index.js';
-import { assertProductionDatabase, createDbClient } from '../../src/db/index.js';
+import { assertCoreEnv, localStateWarning, warnLocalStateInProduction } from '../../src/config/index.js';
+import { resetLocalStateWarnings } from '../../src/config/localState.js';
+import { assertProductionDatabase, createDbClient, resolveBackend } from '../../src/db/index.js';
 import { createReadyHandler } from '../../src/ops/index.js';
 import { createBlobStorage, LocalStorageProvider } from '../../src/storage/index.js';
 import { Readable } from 'node:stream';
@@ -15,6 +16,7 @@ let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'af-local-state-'));
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  resetLocalStateWarnings();
 });
 afterEach(() => {
   warn.mockRestore();
@@ -24,33 +26,59 @@ afterEach(() => {
 const production = (extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
   ({ NODE_ENV: 'production', DATA_DIR: dir, ...extra });
 
+const warnings = (): string => warn.mock.calls.flat().join(' ');
+
 describe('SQLite in production', () => {
-  it.each<Record<string, string>>([{}, { DB_BACKEND: 'sqlite' }])('is refused and names DATABASE_URL (%o)', async (extra) => {
-    await expect(createDbClient({ env: production(extra) })).rejects.toThrow(/DATABASE_URL/);
-    expect(() => assertProductionDatabase(production(extra))).toThrow(/DATABASE_URL/);
-  });
-
-  it('is refused in memory and when chosen in code', async () => {
-    await expect(createDbClient({ env: production(), backend: 'sqlite', sqlitePath: ':memory:' })).rejects.toThrow(/DATABASE_URL/);
-  });
-
-  it('passes the start check with PostgreSQL', () => {
-    expect(() => assertProductionDatabase(production({ DATABASE_URL: 'postgres://u@localhost/d' }))).not.toThrow();
-  });
-
-  it('stays for development and tests', async () => {
-    for (const NODE_ENV of ['development', 'test']) {
-      const env = { NODE_ENV, DATA_DIR: dir } as NodeJS.ProcessEnv;
-      expect(() => assertProductionDatabase(env)).not.toThrow();
-      (await createDbClient({ env })).close();
-    }
-  });
-
-  it('is allowed by the test switch, with a warning', async () => {
-    const client = await createDbClient({ env: production({ [FLAG]: 'true' }) });
+  it.each<Record<string, string>>([{}, { DB_BACKEND: 'sqlite' }])('is allowed and warns about the container (%o)', async (extra) => {
+    const client = await createDbClient({ env: production(extra) });
     expect(client.backend).toBe('sqlite');
     await client.close();
-    expect(warn.mock.calls.flat().join(' ')).toContain(FLAG);
+    expect(warnings()).toMatch(/SQLite/);
+    expect(warnings()).toMatch(/volume/);
+  });
+
+  it('is not refused by the deprecated start check, which only warns', () => {
+    expect(() => assertProductionDatabase(production())).not.toThrow();
+    expect(warnings()).toMatch(/SQLite/);
+  });
+
+  it('is allowed in memory and when chosen in code', async () => {
+    const client = await createDbClient({ env: production(), backend: 'sqlite', sqlitePath: ':memory:' });
+    expect(client.backend).toBe('sqlite');
+    await client.close();
+  });
+
+  it('warns once per process, not once per client', async () => {
+    for (let i = 0; i < 3; i += 1) (await createDbClient({ env: production() })).close();
+    expect(warn.mock.calls.filter((call: unknown[]) => String(call[0]).includes('SQLite'))).toHaveLength(1);
+  });
+
+  it('does not warn with PostgreSQL', async () => {
+    expect(resolveBackend(production({ DATABASE_URL: 'postgres://localhost/d' }))).toBe('postgres');
+    const client = await createDbClient({ env: production({ DATABASE_URL: 'postgres://localhost/d' }) });
+    await client.close();
+    expect(warnings()).toBe('');
+  });
+
+  it('does not warn in development and tests', () => {
+    for (const NODE_ENV of ['development', 'test']) {
+      expect(localStateWarning({ NODE_ENV, DATA_DIR: dir }, { state: 'SQLite', instead: 'x' })).toBeUndefined();
+      warnLocalStateInProduction({ NODE_ENV, DATA_DIR: dir }, { state: 'SQLite', instead: 'x' });
+    }
+    expect(warnings()).toBe('');
+  });
+
+  it('names the data directory to mount', () => {
+    const warning = localStateWarning(production(), { state: 'SQLite', instead: 'set DATABASE_URL to a PostgreSQL database' });
+    expect(warning).toContain('SQLite');
+    expect(warning).toContain('DATABASE_URL');
+    expect(warning).toContain(join(dir, 'data'));
+  });
+
+  it('the old test switch changes nothing', async () => {
+    (await createDbClient({ env: production({ [FLAG]: 'true' }) })).close();
+    (await createDbClient({ env: production() })).close();
+    expect(warnings()).toMatch(/SQLite/);
   });
 });
 
@@ -63,48 +91,62 @@ describe('local blobs in production', () => {
     () => storage.getObjectStream!('a'),
   ];
 
-  it('starts, and fails at first use naming the S3 settings', async () => {
+  it('works and warns at first use naming the S3 settings', async () => {
     const storage = createBlobStorage({ env: production() });
-    for (const use of uses(storage)) await expect(use()).rejects.toThrow(/S3_ENABLED/);
+    for (const use of uses(storage)) await use();
     const health = await storage.healthCheck();
-    expect(health.ok).toBe(false);
-    expect(health.error).toMatch(/S3_ENABLED/);
+    expect(health).toMatchObject({ backend: 'local', ok: true });
+    expect(warnings()).toMatch(/S3_ENABLED/);
+    expect(warnings()).toMatch(/volume/);
   });
 
   it('names the missing setting of an incomplete S3 configuration', async () => {
     const storage = createBlobStorage({ env: production({ S3_ENABLED: 'true', S3_ENDPOINT: 'http://s3.invalid' }), onIncompleteS3: 'local' });
-    await expect(storage.putObject('a', Buffer.from('x'))).rejects.toThrow(/S3_BUCKET/);
+    await storage.putObject('a', Buffer.from('x'));
+    expect(warnings()).toContain('S3_BUCKET');
   });
 
-  it('refuses a provider built directly', async () => {
+  it('works with a provider built directly', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     try {
-      await expect(new LocalStorageProvider(dir).putObject('a', Buffer.from('x'))).rejects.toThrow(/S3_ENABLED/);
+      const provider = new LocalStorageProvider(dir, { env: production() });
+      await provider.putObject('a', Buffer.from('x'));
+      expect(String(await provider.getObject('a'))).toBe('x');
+      expect(warnings()).toMatch(/S3_ENABLED/);
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it.each<[string, Record<string, string>]>([['development', { NODE_ENV: 'development' }], ['the test switch', { [FLAG]: 'true' }]])(
-    'works with %s', async (_, extra) => {
-      const storage = createBlobStorage({ env: production(extra) });
-      await storage.putObject('a', Buffer.from('x'));
-      expect(String(await storage.getObject('a'))).toBe('x');
-    });
+  it('works in development without a warning', async () => {
+    const storage = createBlobStorage({ env: { NODE_ENV: 'development', DATA_DIR: dir } });
+    await storage.putObject('a', Buffer.from('x'));
+    expect(String(await storage.getObject('a'))).toBe('x');
+    expect(warnings()).toBe('');
+  });
 });
 
-describe('the test switch is visible', () => {
+describe('the settings page sees the warning', () => {
+  it('is returned for SQLite in production only', () => {
+    const instead = 'set DATABASE_URL to a PostgreSQL database';
+    expect(localStateWarning(production(), { state: 'SQLite', instead })).toContain('SQLite');
+    expect(localStateWarning({ NODE_ENV: 'development', DATA_DIR: dir }, { state: 'SQLite', instead })).toBeUndefined();
+  });
+});
+
+describe('/api/ready', () => {
   const ready = async (env: NodeJS.ProcessEnv) =>
     (await createReadyHandler({ service: 's', checks: [], env })()).json() as Promise<Record<string, unknown>>;
 
-  it('is reported by /api/ready only while set', async () => {
-    expect(await ready(production({ [FLAG]: 'true' }))).toMatchObject({ status: 'ready', testLocalStateAllowed: true });
-    expect(await ready(production())).not.toHaveProperty('testLocalStateAllowed');
-    expect(await ready(production({ [FLAG]: 'false' }))).not.toHaveProperty('testLocalStateAllowed');
+  it('reports no test switch', async () => {
+    for (const env of [production({ [FLAG]: 'true' }), production(), production({ [FLAG]: 'false' })]) {
+      expect(await ready(env)).not.toHaveProperty('testLocalStateAllowed');
+    }
   });
 
-  it('is warned about at start, and a wrong value is named', () => {
+  it('still validates the ignored switch', () => {
     assertCoreEnv(production({ [FLAG]: '1' }));
     expect(() => assertCoreEnv(production({ [FLAG]: 'maybe' }))).toThrow(new RegExp(FLAG));
+    expect(warnings()).toBe('');
   });
 });
