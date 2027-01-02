@@ -31,6 +31,16 @@ export interface FullTextMigrationsOptions {
    * as it is and a new one uses FTS5's default. Ignored on PostgreSQL.
    */
   tokenizer?: string;
+  /**
+   * Existing PostgreSQL `tsvector` column and/or indexes to adopt or remove
+   * instead of creating duplicates. Ignored on SQLite.
+   */
+  replaces?: {
+    /** Existing generated `tsvector` column to rename to `search_tsv`. */
+    column?: string;
+    /** Existing index names on `table` to rename (when matching) or drop. */
+    indexes?: readonly string[];
+  };
 }
 
 export interface FullTextWhereClause {
@@ -300,6 +310,194 @@ function tokenizerMigration(
   };
 }
 
+function extractIndexUsingDef(indexdef: string): string | null {
+  if (!indexdef.startsWith('CREATE INDEX ')) return null;
+  const usingIdx = indexdef.indexOf(' USING ');
+  return usingIdx === -1 ? null : indexdef.slice(usingIdx + 1);
+}
+
+async function probePgTrgmIndexDef(
+  tx: Extract<TransactionClient, { backend: 'postgres' }>,
+  nspname: string,
+  table: string,
+  concatExpr: string,
+): Promise<string | null> {
+  const trgmResult = await tx.client.query(
+    `SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'`,
+  );
+  if ((trgmResult.rowCount ?? trgmResult.rows.length) === 0) {
+    return null;
+  }
+
+  const tmpTable = `_af_ft_probe_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+  await tx.client.query(
+    `CREATE TEMP TABLE "${tmpTable}" (LIKE "${nspname}"."${table}")`,
+  );
+  try {
+    await tx.client.query(
+      `CREATE INDEX "${tmpTable}_idx" ON "${tmpTable}" USING GIN ((${concatExpr}) gin_trgm_ops)`,
+    );
+    const probeRes = await tx.client.query<{ indexdef: string }>(
+      `SELECT pg_get_indexdef(c.oid) AS indexdef
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.oid = pg_my_temp_schema() AND c.relname = $1`,
+      [`${tmpTable}_idx`],
+    );
+    return probeRes.rows[0] ? extractIndexUsingDef(probeRes.rows[0].indexdef) : null;
+  } finally {
+    await tx.client.query(`DROP TABLE IF EXISTS pg_temp."${tmpTable}"`);
+  }
+}
+
+async function runPgReplaces(
+  tx: Extract<TransactionClient, { backend: 'postgres' }>,
+  table: string,
+  concatExpr: string,
+  replaceColumn: string | undefined,
+  replaceIndexes: readonly string[] | undefined,
+): Promise<void> {
+  const tableRes = await tx.client.query<{
+    oid: number;
+    relnamespace: number;
+    nspname: string;
+  }>(
+    `SELECT c.oid, c.relnamespace, n.nspname
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.oid = to_regclass($1)`,
+    [`"${table}"`],
+  );
+  const tableInfo = tableRes.rows[0];
+  if (!tableInfo) return;
+
+  if (replaceColumn !== undefined) {
+    const colRes = await tx.client.query<{
+      attname: string;
+      data_type: string;
+      is_generated: boolean;
+    }>(
+      `SELECT a.attname,
+              format_type(a.atttypid, a.atttypmod) AS data_type,
+              (a.attgenerated IN ('s', 'v')) AS is_generated
+       FROM pg_attribute a
+       WHERE a.attrelid = $1
+         AND a.attnum > 0
+         AND NOT a.attisdropped
+         AND a.attname IN ($2, 'search_tsv')`,
+      [tableInfo.oid, replaceColumn],
+    );
+    const existing = colRes.rows.find((r) => r.attname === replaceColumn);
+    const hasSearchTsv = colRes.rows.some((r) => r.attname === 'search_tsv');
+
+    if (existing) {
+      if (existing.data_type !== 'tsvector' || !existing.is_generated) {
+        throw new FullTextError(
+          `Cannot replace column "${replaceColumn}" on "${table}": expected a generated tsvector column`,
+        );
+      }
+      if (replaceColumn !== 'search_tsv') {
+        if (hasSearchTsv) {
+          throw new FullTextError(
+            `Cannot rename column "${replaceColumn}" to "search_tsv" on "${table}": "search_tsv" already exists`,
+          );
+        }
+        await tx.client.query(
+          `ALTER TABLE "${tableInfo.nspname}"."${table}" RENAME COLUMN "${replaceColumn}" TO "search_tsv"`,
+        );
+      }
+    }
+  }
+
+  if (replaceIndexes && replaceIndexes.length > 0) {
+    const tsvIndexName = `${table}_search_tsv_idx`;
+    const trgmIndexName = `${table}_search_trgm_idx`;
+    const lookupNames = [...new Set([...replaceIndexes, tsvIndexName, trgmIndexName])];
+
+    const idxRes = await tx.client.query<{
+      relname: string;
+      indexdef: string;
+    }>(
+      `SELECT c.relname, pg_get_indexdef(c.oid) AS indexdef
+       FROM pg_index i
+       JOIN pg_class c ON c.oid = i.indexrelid
+       WHERE i.indrelid = $1
+         AND c.relnamespace = $2
+         AND c.relname = ANY($3::text[])`,
+      [tableInfo.oid, tableInfo.relnamespace, lookupNames],
+    );
+
+    const byName = new Map(idxRes.rows.map((r) => [r.relname, r.indexdef]));
+    let hasTsvIndex = byName.has(tsvIndexName);
+    let hasTrgmIndex = byName.has(trgmIndexName);
+    const tsvDef = 'USING gin (search_tsv)';
+
+    const hasLegacyCandidate = replaceIndexes.some(
+      (name) =>
+        name !== tsvIndexName &&
+        name !== trgmIndexName &&
+        byName.has(name) &&
+        extractIndexUsingDef(byName.get(name)!) !== tsvDef,
+    );
+    const trgmDef =
+      !hasTrgmIndex && hasLegacyCandidate
+        ? await probePgTrgmIndexDef(tx, tableInfo.nspname, table, concatExpr)
+        : null;
+
+    for (const idxName of replaceIndexes) {
+      const indexdef = byName.get(idxName);
+      if (!indexdef) continue;
+
+      const def = extractIndexUsingDef(indexdef);
+      if (idxName === tsvIndexName) {
+        if (def !== tsvDef) {
+          await tx.client.query(`DROP INDEX "${tableInfo.nspname}"."${idxName}"`);
+          hasTsvIndex = false;
+        }
+        continue;
+      }
+      if (idxName === trgmIndexName) {
+        if (trgmDef !== null && def !== trgmDef) {
+          await tx.client.query(`DROP INDEX "${tableInfo.nspname}"."${idxName}"`);
+          hasTrgmIndex = false;
+        }
+        continue;
+      }
+
+      if (def === tsvDef && !hasTsvIndex) {
+        await tx.client.query(
+          `ALTER INDEX "${tableInfo.nspname}"."${idxName}" RENAME TO "${tsvIndexName}"`,
+        );
+        hasTsvIndex = true;
+      } else if (trgmDef !== null && def === trgmDef && !hasTrgmIndex) {
+        await tx.client.query(
+          `ALTER INDEX "${tableInfo.nspname}"."${idxName}" RENAME TO "${trgmIndexName}"`,
+        );
+        hasTrgmIndex = true;
+      } else {
+        await tx.client.query(`DROP INDEX "${tableInfo.nspname}"."${idxName}"`);
+      }
+    }
+  }
+}
+
+function replacesMigration(
+  table: string,
+  concatExpr: string,
+  replaceColumn: string | undefined,
+  replaceIndexes: readonly string[] | undefined,
+): Migration {
+  return {
+    id: `fulltext_${table}_replaces_v1`,
+    pg: [],
+    sqlite: [],
+    run(tx) {
+      if (tx.backend !== 'postgres') return undefined;
+      return runPgReplaces(tx, table, concatExpr, replaceColumn, replaceIndexes);
+    },
+  };
+}
+
 /**
  * Returns migrations for core's `runAdvisoryMigrations` that set up full-text
  * indexing on `table` across PostgreSQL (generated `tsvector` column + GIN
@@ -315,10 +513,21 @@ export function fullTextMigrations(options: FullTextMigrationsOptions): Migratio
 
   const tokenizer =
     options.tokenizer === undefined ? undefined : validateTokenizer(options.tokenizer);
+  const replaceColumn =
+    options.replaces?.column === undefined
+      ? undefined
+      : validateIdentifier(options.replaces.column, 'replaces.column');
+  const replaceIndexes =
+    options.replaces?.indexes === undefined
+      ? undefined
+      : [...new Set(options.replaces.indexes.map((idx) => validateIdentifier(idx, 'replaces.index')))];
+  const hasReplaces =
+    replaceColumn !== undefined || (replaceIndexes !== undefined && replaceIndexes.length > 0);
 
   const concatExpr = buildConcatExpr(columns);
 
   return [
+    ...(hasReplaces ? [replacesMigration(table, concatExpr, replaceColumn, replaceIndexes)] : []),
     {
       id: `fulltext_${table}_v1`,
       pg: [

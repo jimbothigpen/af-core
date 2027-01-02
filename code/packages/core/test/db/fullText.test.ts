@@ -79,6 +79,24 @@ describe('fullTextMigrations & searchFullText validation', () => {
         language: 'english; DROP TABLE users',
       }),
     ).toThrow(/language/i);
+
+    expect(() =>
+      fullTextMigrations({
+        table: 'articles',
+        idColumn: 'id',
+        columns: ['title'],
+        replaces: { column: 'bad col' },
+      }),
+    ).toThrow(/column/i);
+
+    expect(() =>
+      fullTextMigrations({
+        table: 'articles',
+        idColumn: 'id',
+        columns: ['title'],
+        replaces: { indexes: ['idx; DROP TABLE users'] },
+      }),
+    ).toThrow(/index/i);
   });
 
   it('rejects non-positive or non-integer limits and returns [] for empty queries', async () => {
@@ -488,6 +506,19 @@ describe('fullText tokenizer option (sqlite)', () => {
     for (const tokenizer of ["porter'); DROP TABLE docs; --", '', 'porter"', 'porter;']) {
       expect(() => docsIndex(tokenizer)).toThrow(/tokenizer/i);
     }
+  });
+
+  it('ignores replaces on SQLite', async () => {
+    await insertDoc(client, 'r1', 'SQLite ignores PostgreSQL replaces option');
+    await runAdvisoryMigrations(client, {
+      migrations: fullTextMigrations({
+        table: 'docs',
+        idColumn: 'id',
+        columns: ['title', 'body'],
+        replaces: { column: 'body', indexes: ['idx_missing'] },
+      }),
+    });
+    expect(await searchIds(client, 'replaces')).toEqual(['r1']);
   });
 });
 
