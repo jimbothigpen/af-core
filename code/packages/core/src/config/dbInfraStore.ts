@@ -38,10 +38,19 @@ export interface DbInfraStoreOptions {
 const SECTIONS = ['redis', 's3'] as const;
 type Section = (typeof SECTIONS)[number];
 type Entry = Section | 'version';
+/** Marked on imported `bootstrap.json` rows so an environment-named server still wins. */
+const IMPORTED_MARK = '_imported';
 /** The saved rows, and why `bootstrap.json` could not be imported in the read that loaded them. */
 type Read = { stored: Map<string, ConfigRow>; failure?: { error: unknown } };
 
 const rowKey = (name: Entry): string => `infra_settings.${name}`;
+
+function hasServer(name: Section, section: InfraSection): boolean {
+  return ADDRESS_FIELDS[name].some((key) => {
+    const value = section[key];
+    return typeof value === 'string' ? value.trim() !== '' : Boolean(value);
+  });
+}
 
 /** `values` without the fields `section` does not have or has with another type. */
 function known(section: InfraSection, values: unknown): InfraSection {
@@ -90,6 +99,7 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
     // Log a sanitized cause: JSON errors can quote file contents, secrets included.
     ((error) => console.warn(`bootstrap.json could not be imported (${describeImportError(error)}); saved settings are unchanged`));
   let imported = false;
+  const inMemory = new Map<Section, InfraSection>();
 
   const table = async () => createDbConfigStore(await database());
 
@@ -113,6 +123,8 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
   async function importBootstrap(stored: Map<string, ConfigRow>): Promise<{ added: boolean; failure?: Read['failure'] }> {
     const current = await environment();
     const added: ConfigRow[] = [];
+    const memory: Partial<Record<Section, InfraSection>> = {};
+    const keyed = hasEncryptionKey(env);
     try {
       const file = loadBootstrapConfig({ env });
       const sections = readBootstrap ? readBootstrap(file) : (file as InfraConfig);
@@ -123,11 +135,19 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
           Object.entries(known(base, sections[name])).filter(([, value]) => value !== '' && value !== REDACTED),
         );
         if (Object.keys(found).length === 0) continue;
-        added.push(encode(name, changes(name, { ...base, ...decryptSecretsInObject(found, { env }) }, base)));
+        const value = changes(name, { ...base, ...decryptSecretsInObject(found, { env }) }, base);
+        if (keyed) {
+          added.push(encode(name, { ...value, [IMPORTED_MARK]: true }));
+        } else {
+          memory[name] = value;
+        }
       }
     } catch (error) {
       onImportError(error);
       return { added: false, failure: { error } };
+    }
+    for (const [name, value] of Object.entries(memory) as [Section, InfraSection][]) {
+      inMemory.set(name, value);
     }
     // Insert only: a value saved meanwhile wins.
     for (const row of added) await write(row, undefined);
@@ -146,11 +166,19 @@ export function createDbInfraStore(options: DbInfraStoreOptions): Required<Infra
     const merged: InfraConfig = { ...current };
     for (const name of SECTIONS) {
       const base = current[name];
+      if (!base) continue;
       const row = stored.get(rowKey(name));
-      if (!base || !row) continue;
-      const value = decode(row);
-      if (!isPlainObject(value)) throw new Error(`Saved ${name} settings are not a JSON object`);
-      merged[name] = { ...base, ...known(base, value) };
+      if (row) {
+        const value = decode(row);
+        if (!isPlainObject(value)) throw new Error(`Saved ${name} settings are not a JSON object`);
+        if (value[IMPORTED_MARK] === true && hasServer(name, base)) continue;
+        merged[name] = { ...base, ...known(base, value) };
+        continue;
+      }
+      const fileSection = inMemory.get(name);
+      if (fileSection && !hasServer(name, base)) {
+        merged[name] = { ...base, ...known(base, fileSection) };
+      }
     }
     const version = stored.get(rowKey('version'));
     if (version && current.version !== undefined) merged.version = decode(version) as number;

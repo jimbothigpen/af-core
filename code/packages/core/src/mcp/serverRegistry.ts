@@ -67,6 +67,11 @@ export interface McpServerRegistryOptions {
 }
 
 export interface McpServerRegistry {
+  /**
+   * Lists every tenant id that has saved MCP servers, sorted.
+   * Crosses tenant boundaries: for server-side background work only, never for a request handler.
+   */
+  tenantIds(): Promise<string[]>;
   list(tenantId: string): Promise<McpServerRecord[]>;
   get(tenantId: string, id: string): Promise<McpServerRecord | null>;
   insert(server: NewMcpServer): Promise<McpServerRecord>;
@@ -209,6 +214,11 @@ export function createMcpServerRegistry(db: DbClient, options: McpServerRegistry
   }
 
   const registry: McpServerRegistry = {
+    async tenantIds() {
+      const found = await query('SELECT DISTINCT tenant_id FROM mcp_client_servers ORDER BY tenant_id', []);
+      return found.rows.map((row) => String(row.tenant_id));
+    },
+
     async list(tenantId) {
       const found = await query(
         `SELECT ${COLUMNS.join(', ')} FROM mcp_client_servers WHERE tenant_id = $1 ORDER BY created_at, id`,

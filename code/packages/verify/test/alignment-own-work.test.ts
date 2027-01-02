@@ -39,6 +39,29 @@ describe('URL search state', () => {
       'src/history.jsx': 'export function apply(term) { const p = new URLSearchParams({ search: term }); window.history.replaceState(null, "", `?${p}`); }',
     })).toEqual(['src/current.tsx', 'src/history.jsx', 'src/literal.tsx']);
   });
+
+  const component = (body: string) => `export function Pager({ router, searchParams }: any) { ${body} return null; }`;
+  const current = 'const params = new URLSearchParams(searchParams.toString());';
+  const select = (body: string) => component(`const handleSelect = useCallback((slug: string, key: string, v: string) => { ${current} ${body} router.push(\`?\${params}\`); }, [searchParams]);`);
+
+  it('is not a change to fixed, non-search parameters of the current URL', () => {
+    expect(found(rule, {
+      'src/reset.tsx': component(`useEffect(() => { ${current} params.delete('page'); router.replace(\`?\${params}\`); }, [searchParams]);`),
+      'src/select.tsx': component("const handleSelect = useCallback((slug: string) => { const params = new URLSearchParams(searchParams?.toString() ?? ''); params.set('page', slug); router.push(`?${params}`); }, [searchParams]);"),
+      'src/other-collections.tsx': select("const seen = new Map(); seen.set(key, v); params.append('tab', slug);"),
+    })).toEqual([]);
+  });
+
+  it('is a change to the current URL with a search key, a variable key or no fixed key', () => {
+    expect(found(rule, {
+      'src/delete-search.tsx': select("params.delete('q');"),
+      'src/mixed.tsx': select("params.set('page', slug); params.set('q', v);"),
+      'src/variable.tsx': select('params.set(key, v);'),
+      'src/fixed-and-variable.tsx': select("params.delete('page'); params.set(key, v);"),
+      'src/read-search.tsx': select("params.set('page', params.get('q') ?? slug);"),
+      'src/untouched.tsx': select(''),
+    })).toEqual(['src/delete-search.tsx', 'src/fixed-and-variable.tsx', 'src/mixed.tsx', 'src/read-search.tsx', 'src/untouched.tsx', 'src/variable.tsx']);
+  });
 });
 
 describe('setInterval task loop', () => {
@@ -110,6 +133,30 @@ describe('API key table', () => {
   });
 });
 
+describe('API key table in a migration file', () => {
+  const rule = 'custom API key tables';
+  const migrations = ['src/lib/db/migrate.ts', 'src/lib/db/migrations/x.ts'];
+  const statements = [
+    'export const q = "UPDATE api_keys SET revoked = true";',
+    'export const q = "SELECT id FROM api_keys";',
+    'db.exec(`CREATE TABLE IF NOT EXISTS api_keys (id text)`);',
+  ];
+
+  it.each(statements)('is not an SQL string in a migration file: %s', (statement) => {
+    expect(found(rule, Object.fromEntries(migrations.map((file) => [file, statement])))).toEqual([]);
+  });
+
+  it.each(statements)('is the same SQL string outside a migration file: %s', (statement) => {
+    expect(found(rule, { 'src/keys.ts': statement })).toEqual(['src/keys.ts']);
+  });
+
+  it('is a table builder call in a migration file', () => {
+    expect(found(rule, {
+      'src/lib/db/migrate.ts': 'export const keys = pgTable("api_keys", {});',
+    })).toEqual(['src/lib/db/migrate.ts']);
+  });
+});
+
 describe('hand-written MCP call', () => {
   const rule = 'hand-written JSON-RPC calls to MCP servers';
 
@@ -143,6 +190,84 @@ describe('hand-written MCP call', () => {
     })).toEqual([
       'src/assign.ts', 'src/constant.ts', 'src/fetch.ts', 'src/helper.ts', 'src/name.ts',
       'src/raw.ts', 'src/shorthand.ts', 'src/stdio.ts', 'src/transport.ts',
+    ]);
+  });
+});
+
+describe('MCP call through a wrapper over core\'s client', () => {
+  const rule = 'hand-written JSON-RPC calls to MCP servers';
+  const coreImport = "import { createMcpClient } from '@agent-fabric/core/mcp';";
+  const call = "export const list = (target: string) => callUpstream(target, 'tools/list', {});";
+  const wrapper = (...body: string[]) => [
+    'async function callUpstream(target: string, method: string, params: any) {',
+    ...body,
+    '}',
+  ].join('\n');
+  const sendWithCore = [
+    'function sendWithCore(client: any, method: string, params: any) {',
+    "  switch (method) { case 'tools/list': return client.listTools(params); default: return client.callTool(params); }",
+    '}',
+  ].join('\n');
+  const sends = wrapper(
+    '  const client = createMcpClient({ url: target });',
+    '  return await limits.run(1, () => sendWithCore(client, method, params));',
+  );
+
+  it('is not an own sender', () => {
+    expect(found(rule, {
+      'src/upstream.ts': [
+        coreImport,
+        sendWithCore,
+        'async function callUpstream(target: string, credential: string, method: string, params: any) {',
+        '  const client = createMcpClient({ url: target, token: credential });',
+        '  return await limits.run(1, () => sendWithCore(client, method, params));',
+        '}',
+        "export const list = (target: string, credential: string) => callUpstream(target, credential, 'tools/list', {});",
+      ].join('\n'),
+    })).toEqual([]);
+  });
+
+  it('is still an own sender without core\'s client in the same file', () => {
+    expect(found(rule, {
+      'src/fetch.ts': [
+        wrapper("  return fetch(target, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });"),
+        call,
+      ].join('\n'),
+      'src/body.ts': [wrapper("  return transport.send({ jsonrpc: '2.0', id: 1, method, params });"), call].join('\n'),
+      'src/local.ts': [
+        'function createMcpClient(options: any): any { return options; }',
+        sendWithCore,
+        sends,
+        call,
+      ].join('\n'),
+      'src/imported.ts': ["import { callUpstream } from './upstream.js';", call].join('\n'),
+    })).toEqual(['src/body.ts', 'src/fetch.ts', 'src/imported.ts', 'src/local.ts']);
+  });
+
+  it('is still an own sender when the wrapper also sends by itself', () => {
+    const client = '  const client = createMcpClient({ url: target });';
+    const file = (...lines: string[]) => [coreImport, ...lines, call].join('\n');
+    expect(found(rule, {
+      'src/fetch.ts': file(wrapper(client, '  await fetch(target);', '  return client.listTools(params);')),
+      'src/global.ts': file(wrapper(client, '  const send = globalThis.fetch;', '  return send(target);')),
+      'src/request.ts': file(wrapper(client, '  return http.request(target);')),
+      'src/post.ts': file(wrapper(client, '  return axios.post(target, params);')),
+      'src/method.ts': file(wrapper(client, '  return transport.send({ method, params });')),
+      'src/body.ts': file(wrapper(client, '  const payload = encode(method, params);', '  return transport.send({ body: payload });')),
+      'src/raw.ts': file(wrapper(client, '  return child.stdin.write(`{"jsonrpc":"2.0","method":"${method}"}`);')),
+      'src/helper.ts': file(
+        'const direct = (url: string) => fetch(url);',
+        'function sendOwn(url: string) { return direct(url); }',
+        wrapper(client, '  return limits.run(1, () => sendOwn(target));'),
+      ),
+      'src/shadowed.ts': file(
+        'async function callUpstream(target: string, method: string, params: any, createMcpClient: any) {',
+        '  return createMcpClient({ url: target }).listTools(params);',
+        '}',
+      ),
+    })).toEqual([
+      'src/body.ts', 'src/fetch.ts', 'src/global.ts', 'src/helper.ts', 'src/method.ts',
+      'src/post.ts', 'src/raw.ts', 'src/request.ts', 'src/shadowed.ts',
     ]);
   });
 });
@@ -642,5 +767,166 @@ describe('custom bootstrap config file readers and writers', () => {
       'src/boot.ts': 'import fs from "node:fs"; export function loadBootstrapConfig(bootstrapPath: string) { return JSON.parse(fs.readFileSync(bootstrapPath, "utf8")); }',
       'src/save.ts': 'import fs from "node:fs"; export function saveInfraConfig(settingsFile: string, data: unknown) { fs.writeFileSync(settingsFile, JSON.stringify(data)); }',
     })).toEqual(['src/boot.ts', 'src/save.ts']);
+  });
+});
+
+describe('saved settings in a file or on a volume', () => {
+  const rule = 'saved settings in a file or on a volume';
+  const core = 'import path from "node:path"; import { loadBootstrapConfig, resolveBootstrapPath } from "@agent-fabric/core/config";';
+  const legacy = "path.join(process.env.DATA_DIR || process.cwd(), 'data', 'bootstrap.json')";
+
+  it('is not a legacy bootstrap path that core resolveBootstrapPath or loadBootstrapConfig receives', () => {
+    expect(found(rule, {
+      'src/resolve.ts': `${core} export function getBootstrapConfigPath(): string { return resolveBootstrapPath({ path: ${legacy} }); }`,
+      'src/load.ts': `${core} export function load() { return loadBootstrapConfig({ path: ${legacy} }); }`,
+      'src/const.ts': `${core} const LEGACY = ${legacy}; export const file = () => resolveBootstrapPath({ path: LEGACY });`,
+      'src/options.ts': `${core} const name = 'settings.json'; const options = { path: path.join('data', name) }; export const load = () => loadBootstrapConfig(options);`,
+      'src/alias.ts': 'import { resolveBootstrapPath as resolve } from "@agent-fabric/core/config"; export const file = () => resolve({ path: "data/bootstrap.json" });',
+      'src/namespace.ts': 'import * as config from "@agent-fabric/core/config"; export const file = () => config.resolveBootstrapPath({ path: `data/bootstrap.json` });',
+    })).toEqual([]);
+  });
+
+  it('is a saved-settings file that no core function receives', () => {
+    expect(found(rule, {
+      'src/read.ts': `${core} import fs from "node:fs"; export const read = () => fs.readFileSync('data/bootstrap.json', 'utf8');`,
+      'src/write.ts': `${core} import fs from "node:fs"; export const save = (data: string) => fs.writeFileSync('data/settings.json', data);`,
+      'src/held.ts': `${core} export const FILE = 'data/bootstrap.json';`,
+      'src/other.ts': `${core} const FILE = 'data/settings.json'; export const file = (FILE: string) => resolveBootstrapPath({ path: FILE });`,
+      'src/own.ts': 'import { resolveBootstrapPath } from "./own.js"; export const file = () => resolveBootstrapPath({ path: "data/bootstrap.json" });',
+    })).toEqual(['src/held.ts', 'src/other.ts', 'src/own.ts', 'src/read.ts', 'src/write.ts']);
+  });
+});
+
+describe('file upload stores', () => {
+  const rule = 'fs/promises file upload stores';
+
+  it('is not a file that a service writes for git', () => {
+    expect(found(rule, {
+      'src/archive.ts': "export async function archive(repo: string) { const tmp = await fs.mkdtemp(p); const git = (...a: string[]) => exec('git', ['-C', repo, ...a]); const patch = await git('diff'); const file = path.join(tmp, 'x.patch'); await fs.writeFile(file, patch); }",
+      'src/commit.ts': "export async function commitPageToGit(input: any) { await fs.writeFile(fullPath, text, 'utf8'); await runGit(dir, ['add', rel]); }",
+      'src/exec-file.ts': "export async function saveFile(dir: string) { await fs.writeFile(join(dir, 'a'), 'a'); await execFile('git', ['-C', dir, 'add', 'a']); }",
+      'src/spawn.ts': "export async function saveFile(dir: string) { await writeFile(join(dir, 'a'), 'a'); childProcess.spawn('git', ['add', 'a'], { cwd: dir }); }",
+      'src/outer.ts': "export async function publish(dir: string, pages: string[]) { await Promise.all(pages.map(async function writeBlob(page) { await fs.writeFile(join(dir, page), page); })); await runGit(dir, ['add', '.']); }",
+    })).toEqual([]);
+  });
+
+  it('is an upload that no function around it puts into git', () => {
+    expect(found(rule, {
+      'src/upload.ts': "export async function handleUpload(req: Request) { const body = await req.arrayBuffer(); await fs.writeFile(target, Buffer.from(body)); }",
+      'src/name.ts': "export async function uploadToGit(data: Buffer) { await fs.writeFile(target, data); }",
+      'src/comment.ts': "export async function handleUpload(data: Buffer) { // git('add') or exec('git') could follow\n await fs.writeFile(target, data); }",
+      'src/other-command.ts': "export async function handleUpload(data: Buffer) { await fs.writeFile(target, data); await execFile('convert', ['git']); }",
+      'src/sibling.ts': "export async function handleUpload(data: Buffer) { await fs.writeFile(target, data); }\nexport async function sync(dir: string) { await runGit(dir, ['pull']); }",
+    })).toEqual(['src/comment.ts', 'src/name.ts', 'src/other-command.ts', 'src/sibling.ts', 'src/upload.ts']);
+  });
+
+  it('is an upload inside a function named for an upload, also when it runs git', () => {
+    expect(found(rule, {
+      'src/upload-git.ts': "async function uploadFile(dir: string, data: Buffer) { await runGit(['add', dir]); await writeFile(`${dir}/upload.bin`, data) }",
+    })).toEqual(['src/upload-git.ts']);
+  });
+});
+
+describe('custom activity feeds', () => {
+  const rule = 'custom activity feeds';
+  const load = 'const load = useCallback(async () => page, []);';
+  const feed = (tag: string) => `const ActivityFeed = () => { ${load} return <div><${tag} load={load} /></div>; };`;
+  const core = "import { ActivityList } from '@agent-fabric/core/ui';";
+
+  it("is not a component that renders core's ActivityList", () => {
+    expect(found(rule, {
+      'src/named.tsx': `${core} ${feed('ActivityList')}`,
+      'src/aliased.tsx': `import { ActivityList as CoreList } from '@agent-fabric/core/ui'; ${feed('CoreList')}`,
+      'src/namespace.tsx': `import * as UI from '@agent-fabric/core/ui'; ${feed('UI.ActivityList')}`,
+      'src/declaration.jsx': "import { ActivityList as List } from '@agent-fabric/core/ui'; export function ActivityList() { return <List load={load}></List>; }",
+      'src/wrapped.tsx': `${core} const ActivityFeed = memo(() => { return open ? <ActivityList /> : null; });`,
+      'src/callback.tsx': `${core} function ActivityFeed() { return <>{tabs.map((tab) => <ActivityList key={tab} />)}</>; }`,
+    })).toEqual([]);
+  });
+
+  it("is a component that does not itself render core's ActivityList", () => {
+    const files = {
+      'src/own.tsx': 'export function ActivityFeed() { return <ul>{items.map((item) => <li key={item.id} />)}</ul>; }',
+      'src/local.tsx': `function ActivityList() { return <ul />; } ${feed('ActivityList')}`,
+      'src/relative.tsx': `import { ActivityList } from './ActivityList'; ${feed('ActivityList')}`,
+      'src/other-package.tsx': `import { ActivityList } from 'example-ui'; ${feed('ActivityList')}`,
+      'src/unused.tsx': `${core} ${feed('ul')}`,
+      'src/mention.tsx': `${core} const ActivityFeed = () => { const List = ActivityList; return <ul title="<ActivityList />" />; };`,
+      'src/elsewhere.tsx': `${core} export const Page = () => <ActivityList />; ${feed('ul')}`,
+      'src/type-only.tsx': `import type { ActivityList } from '@agent-fabric/core/ui'; ${feed('ActivityList')}`,
+      'src/parameter.tsx': `${core} function ActivityFeed({ ActivityList }: any) { return <ActivityList />; }`,
+      'src/shadowed.tsx': `${core} function ActivityFeed() { const { ActivityList } = own; return <ActivityList />; }`,
+      'src/nested-component.tsx': `${core} function ActivityFeed() { const Unused = () => <ActivityList />; return <ul />; }`,
+      'src/other-member.tsx': `import * as UI from '@agent-fabric/core/ui'; ${feed('UI.Table')}`,
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+
+  it("is a list of its own next to core's ActivityList", () => {
+    expect(found(rule, {
+      'src/both.tsx': `${core} const ActivityFeed = () => { ${load} return <div><ul>{items.map((i) => <li key={i.id}>{i.text}</li>)}</ul><ActivityList load={load} /></div>; };`,
+    })).toEqual(['src/both.tsx']);
+  });
+});
+
+describe('custom /v1/models discovery', () => {
+  const rule = 'custom /v1/models discovery';
+
+  it("is not a map that names the service's own routes", () => {
+    expect(found(rule, {
+      'src/audit.ts': "export const AUDIT_RESOURCE: Record<string, string> = { assistant: '/api/assistant', agents: '/api/agents', models: '/api/v1/models', card: '/.well-known/agent-card.json' };",
+    })).toEqual([]);
+  });
+
+  it('is a request, a URL property or a map that is not only paths', () => {
+    const others = "a: '/api/a', b: '/api/b'";
+    const files = {
+      'src/template.ts': 'export const load = (base: string) => fetch(`${base}/v1/models`);',
+      'src/fetch.ts': "export const load = () => fetch('/api/v1/models');",
+      'src/url.ts': "export const request = { url: '/api/v1/models' };",
+      'src/non-literal.ts': `export const map = { ${others}, c: base, models: '/api/v1/models' };`,
+      'src/spread.ts': `export const map = { ...base, ${others}, models: '/api/v1/models' };`,
+      'src/two.ts': "export const map = { a: '/api/a', models: '/api/v1/models' };",
+      'src/relative.ts': `export const map = { ${others}, c: 'c', models: '/api/v1/models' };`,
+      'src/not-api.ts': `export const map = { ${others}, models: '/v1/models' };`,
+      ...Object.fromEntries(['url', 'path', 'endpoint', 'uri', 'baseURL', "'url'"].map((name, index) =>
+        [`src/named-${index}.ts`, `export const map = { ${others}, ${name}: '/api/v1/models' };`])),
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+
+  it('is a route map that the file requests from', () => {
+    const map = "const routes = { chat: '/api/chat', models: '/api/v1/models', embeddings: '/api/embeddings' };";
+    const files = {
+      'src/fetch-member.ts': `${map} await fetch(routes.models);`,
+      'src/fetch-key.ts': `${map} export const load = (k: 'models') => fetch(routes[k]);`,
+      'src/new-url.ts': `${map} export const url = (base: string) => new URL(routes.models, base);`,
+      'src/new-request.ts': `${map} export const request = (base: string) => new Request(\`\${base}\${routes.models}\`);`,
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+});
+
+describe('custom run-folder JSON schemas', () => {
+  const rule = 'custom run-folder JSON schemas';
+
+  it('is not documentation prose that names a run file', () => {
+    expect(found(rule, {
+      'src/route.ts': "route('get', `/api/jobs/{id}/run-files/${RUN_FILES[0]}`, 'jobs', { summary: \"Download the job's brief\", returns: 'brief.json file.', errors: [404] });",
+      'src/description.ts': "export const doc = { description: 'The proxy.json the run wrote.' };",
+      'src/quoted-name.ts': "export const doc = { 'summary': `Download token.json of job ${id}` };",
+    })).toEqual([]);
+  });
+
+  it('is a file name, a path or prose outside the documentation properties', () => {
+    const files = {
+      'src/path.ts': "export const file = path.join(dir, 'brief.json');",
+      'src/bare.ts': "export const doc = { returns: 'brief.json' };",
+      'src/other-property.ts': "export const doc = { file: 'the brief.json' };",
+      'src/variable.ts': "export const summary = 'the brief.json';",
+      'src/argument.ts': "export const doc = { summary: describeFile('the brief.json') };",
+      'src/key.ts': "export const doc = { 'the brief.json': summary };",
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
   });
 });

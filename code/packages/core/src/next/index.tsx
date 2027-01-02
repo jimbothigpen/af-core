@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { usePathname } from 'next/navigation.js';
 import { createIconSvg } from '../icons/icons.js';
@@ -21,6 +21,14 @@ import {
   type UserLabelInput,
 } from '../ui/index.js';
 
+export type ServiceShellNavBadgeTone = 'neutral' | 'active' | 'success' | 'warning' | 'error';
+
+export interface ServiceShellNavBadge {
+  tone: ServiceShellNavBadgeTone;
+  label: string;
+  count?: number;
+}
+
 export interface ServiceShellNavItem {
   /** Stable key (also used for the active check). */
   id: string;
@@ -28,6 +36,12 @@ export interface ServiceShellNavItem {
   href: string;
   /** Canonical icon name from `@agent-fabric/core/icons` `navIcons`. */
   icon: NavIconName;
+  badge?: ServiceShellNavBadge;
+}
+
+export interface ServiceShellLiveNav {
+  url: string;
+  intervalMs?: number;
 }
 
 export interface ServiceShellService {
@@ -76,6 +90,8 @@ export interface ServiceShellProps {
   description?: ReactNode;
   /** Optional page header actions rendered opposite `title`. */
   actions?: ReactNode;
+  /** Optional live-nav polling config (plain data so a server component can pass it). */
+  liveNav?: ServiceShellLiveNav;
   children: ReactNode;
 }
 
@@ -258,6 +274,151 @@ async function resolveLogoutErrorMessage(res: Response): Promise<string> {
   return LOGOUT_FAILED_MESSAGE;
 }
 
+const BADGE_TONE_DOT_CLASSES: Record<ServiceShellNavBadgeTone, string> = {
+  neutral: 'bg-af-dark-300 dark:bg-af-light-300',
+  active: 'bg-af-accent-500',
+  success: 'bg-af-status-success',
+  warning: 'bg-af-status-warning',
+  error: 'bg-af-status-error',
+};
+
+const VALID_BADGE_TONES = new Set<string>(['neutral', 'active', 'success', 'warning', 'error']);
+
+function resolveSameOriginUrl(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('//') || typeof window === 'undefined') return null;
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin === window.location.origin ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedLiveHref(href: unknown): href is string {
+  if (typeof href !== 'string') return false;
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('#')) return true;
+  if (trimmed.startsWith('//')) return false;
+  if (typeof window === 'undefined') return trimmed.startsWith('/');
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.origin !== window.location.origin) return false;
+    return trimmed.startsWith('/') || trimmed.startsWith(window.location.origin);
+  } catch {
+    return false;
+  }
+}
+
+function parseLiveBadge(raw: unknown): ServiceShellNavBadge | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.tone !== 'string' || !VALID_BADGE_TONES.has(candidate.tone)) {
+    return undefined;
+  }
+  const label = asNonEmptyString(candidate.label);
+  if (!label) return undefined;
+  const badge: ServiceShellNavBadge = {
+    tone: candidate.tone as ServiceShellNavBadgeTone,
+    label,
+  };
+  if (typeof candidate.count === 'number' && Number.isFinite(candidate.count)) {
+    badge.count = candidate.count;
+  }
+  return badge;
+}
+
+function parseLiveNavResponse(body: unknown): ServiceShellNavItem[] | null {
+  if (!body || typeof body !== 'object') return null;
+  const rawItems = (body as { items?: unknown }).items;
+  if (!Array.isArray(rawItems)) return null;
+
+  const valid: ServiceShellNavItem[] = [];
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidate = entry as Record<string, unknown>;
+    const id = asNonEmptyString(candidate.id);
+    const label = asNonEmptyString(candidate.label);
+    const icon = asNonEmptyString(candidate.icon);
+    if (!id || !label || !icon || !isAllowedLiveHref(candidate.href)) continue;
+
+    const badge = parseLiveBadge(candidate.badge);
+    valid.push({
+      id,
+      label,
+      href: candidate.href.trim(),
+      icon: icon as NavIconName,
+      ...(badge ? { badge } : {}),
+    });
+  }
+  return valid;
+}
+
+function mergeServiceNav(
+  baseNav: readonly ServiceShellNavItem[],
+  liveItems: readonly ServiceShellNavItem[] | null,
+): readonly ServiceShellNavItem[] {
+  if (!liveItems || liveItems.length === 0) return baseNav;
+  const liveById = new Map<string, ServiceShellNavItem>();
+  for (const item of liveItems) {
+    liveById.set(item.id, item);
+  }
+  const baseIds = new Set<string>();
+  const merged: ServiceShellNavItem[] = [];
+  for (const item of baseNav) {
+    baseIds.add(item.id);
+    merged.push(liveById.get(item.id) ?? item);
+  }
+  const seenExtra = new Set<string>();
+  for (const item of liveItems) {
+    if (!baseIds.has(item.id) && !seenExtra.has(item.id)) {
+      seenExtra.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function isDocumentHidden(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.hidden === true || document.visibilityState === 'hidden';
+}
+
+function NavBadge({
+  badge,
+  compact,
+}: {
+  badge: ServiceShellNavBadge;
+  compact: boolean;
+}): ReactNode {
+  const count =
+    typeof badge.count === 'number' && Number.isFinite(badge.count) && badge.count > 0
+      ? badge.count
+      : undefined;
+
+  return (
+    <span
+      aria-label={badge.label}
+      data-badge-tone={badge.tone}
+      className={cx(
+        'inline-flex shrink-0 items-center gap-1 rounded-full',
+        compact
+          ? 'absolute -right-1.5 -top-1 bg-af-light-secondary px-1 py-0.5 text-[10px] font-semibold leading-none text-af-dark-primary dark:bg-af-dark-secondary dark:text-af-light-primary'
+          : 'ml-auto text-xs font-medium text-af-dark-300 dark:text-af-light-300',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cx('h-2 w-2 shrink-0 rounded-full', BADGE_TONE_DOT_CLASSES[badge.tone])}
+      />
+      {count !== undefined ? <span aria-hidden="true">{count}</span> : null}
+    </span>
+  );
+}
+
 function NavIcon({ name }: { name: string }): ReactNode {
   return (
     <svg
@@ -372,6 +533,7 @@ export function ServiceShell({
   title,
   description,
   actions,
+  liveNav,
   children,
 }: ServiceShellProps): ReactNode {
   const pathname = usePathname() ?? '/';
@@ -383,8 +545,74 @@ export function ServiceShell({
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [liveItems, setLiveItems] = useState<ServiceShellNavItem[] | null>(null);
 
-  const orderedNav = orderServiceNav(nav, user !== null);
+  const signedIn = user !== null;
+  const liveUrl = liveNav?.url;
+  const liveIntervalMs = liveNav?.intervalMs;
+
+  useEffect(() => {
+    if (!signedIn || !liveUrl) {
+      setLiveItems(null);
+      return;
+    }
+    const requestUrl = resolveSameOriginUrl(liveUrl);
+    if (!requestUrl) {
+      setLiveItems(null);
+      return;
+    }
+
+    const effectiveInterval = Math.max(
+      1000,
+      typeof liveIntervalMs === 'number' && Number.isFinite(liveIntervalMs) ? liveIntervalMs : 5000,
+    );
+
+    let cancelled = false;
+    let inFlight = false;
+    let activeController: AbortController | null = null;
+
+    const poll = async (): Promise<void> => {
+      if (cancelled || inFlight || isDocumentHidden()) return;
+      inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      try {
+        const res = await fetch(requestUrl, {
+          method: 'GET',
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
+        if (!res.ok || cancelled) return;
+        const body: unknown = await res.json();
+        if (cancelled) return;
+        const parsed = parseLiveNavResponse(body);
+        if (parsed !== null) {
+          setLiveItems(parsed);
+        }
+      } catch {
+        /* keep last good entries on network, abort, or JSON parse failure */
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
+      }
+    };
+
+    void poll();
+    const timerId = window.setInterval(() => {
+      void poll();
+    }, effectiveInterval);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerId);
+      activeController?.abort();
+    };
+  }, [signedIn, liveUrl, liveIntervalMs]);
+
+  const effectiveNav = mergeServiceNav(nav, signedIn ? liveItems : null);
+  const orderedNav = orderServiceNav(effectiveNav, signedIn);
   const resolvedActiveId = resolveActiveNavId(orderedNav, pathname);
   const normalizedPath = normalizePath(pathname);
   const isSettingsActive =
@@ -447,7 +675,14 @@ export function ServiceShell({
     id: item.id,
     label: item.label,
     href: item.href,
-    icon: <NavIcon name={item.icon} />,
+    icon: item.badge ? (
+      <span className="relative inline-flex items-center">
+        <NavIcon name={item.icon} />
+        <NavBadge badge={item.badge} compact />
+      </span>
+    ) : (
+      <NavIcon name={item.icon} />
+    ),
   }));
 
   return (
@@ -485,23 +720,30 @@ export function ServiceShell({
         <nav aria-label="Primary navigation" className="flex-1 space-y-1 overflow-y-auto px-2 py-2">
           {orderedNav.map((item) => {
             const active = item.id === resolvedActiveId;
+            const itemTitle = item.badge
+              ? `${item.label} — ${item.badge.label}`
+              : isCollapsed
+                ? item.label
+                : undefined;
             return (
               <a
                 key={item.id}
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
                 aria-label={isCollapsed ? item.label : undefined}
-                title={isCollapsed ? item.label : undefined}
+                title={itemTitle}
                 className={cx(
                   'flex items-center gap-2.5 rounded-af px-2.5 py-2 text-sm transition-colors',
                   active
                     ? 'bg-af-accent-500/15 text-af-accent-600 dark:text-af-accent-500'
                     : 'text-af-dark-300 hover:bg-af-light-200 dark:text-af-light-300 dark:hover:bg-af-dark-200',
                   isCollapsed ? 'justify-center' : '',
+                  isCollapsed && item.badge ? 'relative' : '',
                 )}
               >
                 <NavIcon name={item.icon} />
                 {!isCollapsed ? <span className="truncate">{item.label}</span> : null}
+                {item.badge ? <NavBadge badge={item.badge} compact={isCollapsed} /> : null}
               </a>
             );
           })}

@@ -16,7 +16,7 @@ vi.mock('next/navigation.js', () => ({
 }));
 
 import { ThemeProvider } from '../../src/ui/index.js';
-import { ServiceShell, type ServiceShellNavItem, type ServiceShellSession } from '../../src/next/index.js';
+import { ServiceShell, type ServiceShellNavBadge, type ServiceShellNavItem, type ServiceShellSession } from '../../src/next/index.js';
 
 const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
@@ -437,5 +437,392 @@ describe('ServiceShell assistant entry (core-976)', () => {
       { id: 'assistant', label: 'Assistant', href: '/assistant', icon: 'assistant' },
     ]);
     expect(container.querySelectorAll('nav a[href="/assistant"]').length).toBe(2);
+  });
+});
+
+describe('ServiceShell badges and liveNav', () => {
+  const SIGNED_IN: ServiceShellSession = { user: { displayName: 'Ada Lovelace', role: 'admin' } };
+
+  it('renders a badge with dot, accessible label, title, and count > 0, and updates when changed', () => {
+    const initialBadge: ServiceShellNavBadge = { tone: 'warning', label: '2 alerts', count: 2 };
+    const navWithBadge: readonly ServiceShellNavItem[] = [
+      { id: 'home', label: 'Home', href: '/', icon: 'home' },
+      { id: 'runs', label: 'Runs', href: '/runs', icon: 'runs', badge: initialBadge },
+    ];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <ThemeProvider defaultMode="light">
+          <ServiceShell service={{ slug: 'af-agnt' }} nav={navWithBadge} session={SIGNED_IN}>
+            <p>body</p>
+          </ServiceShell>
+        </ThemeProvider>,
+      );
+    });
+
+    const sidebarLink = container.querySelector('nav[aria-label="Primary navigation"] a[href="/runs"]');
+    expect(sidebarLink).not.toBeNull();
+    expect(sidebarLink?.getAttribute('title')).toContain('2 alerts');
+    const badgeEl = sidebarLink?.querySelector('[aria-label="2 alerts"]');
+    expect(badgeEl).not.toBeNull();
+    expect(badgeEl?.getAttribute('data-badge-tone')).toBe('warning');
+    expect(badgeEl?.textContent).toContain('2');
+
+    // Also visible in mobile nav
+    const mobileLinks = container.querySelectorAll('nav:not([aria-label="Primary navigation"]) a[href="/runs"]');
+    expect(mobileLinks.length).toBe(1);
+    expect(mobileLinks[0]?.querySelector('[aria-label="2 alerts"]')).not.toBeNull();
+
+    // Visible when sidebar is collapsed
+    const collapseBtn = container.querySelector('button[aria-label="Collapse sidebar"]');
+    act(() => {
+      collapseBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const collapsedLink = container.querySelector('nav[aria-label="Primary navigation"] a[href="/runs"]');
+    expect(collapsedLink?.querySelector('[aria-label="2 alerts"]')).not.toBeNull();
+    expect(collapsedLink?.getAttribute('title')).toContain('2 alerts');
+
+    // Update badge (count: 0 hides the number, tone changes to success)
+    const updatedNav: readonly ServiceShellNavItem[] = [
+      { id: 'home', label: 'Home', href: '/', icon: 'home' },
+      {
+        id: 'runs',
+        label: 'Runs',
+        href: '/runs',
+        icon: 'runs',
+        badge: { tone: 'success', label: 'All clear', count: 0 },
+      },
+    ];
+    act(() => {
+      root.render(
+        <ThemeProvider defaultMode="light">
+          <ServiceShell service={{ slug: 'af-agnt' }} nav={updatedNav} session={SIGNED_IN}>
+            <p>body</p>
+          </ServiceShell>
+        </ThemeProvider>,
+      );
+    });
+
+    const updatedLink = container.querySelector('nav[aria-label="Primary navigation"] a[href="/runs"]');
+    expect(updatedLink?.getAttribute('title')).toContain('All clear');
+    const updatedBadge = updatedLink?.querySelector('[aria-label="All clear"]');
+    expect(updatedBadge).not.toBeNull();
+    expect(updatedBadge?.getAttribute('data-badge-tone')).toBe('success');
+    expect(updatedBadge?.textContent?.trim()).toBe('');
+  });
+
+  it('adds and updates nav entries via liveNav without reload, preserving Assistant/Settings rules', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'runs',
+                  label: 'Runs',
+                  href: '/runs',
+                  icon: 'runs',
+                  badge: { tone: 'active', label: '1 running', count: 1 },
+                },
+                {
+                  id: 'proj-alpha',
+                  label: 'Alpha',
+                  href: '/projects/alpha',
+                  icon: 'projects',
+                  badge: { tone: 'success', label: 'Healthy' },
+                },
+                {
+                  id: 'settings',
+                  label: 'Settings',
+                  href: '/settings',
+                  icon: 'settings',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'proj-alpha',
+                  label: 'Alpha',
+                  href: '/projects/alpha',
+                  icon: 'projects',
+                  badge: { tone: 'error', label: 'Failed', count: 3 },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const container = mount(
+        <ThemeProvider defaultMode="light">
+          <ServiceShell
+            service={{ slug: 'af-agnt' }}
+            nav={SAMPLE_NAV}
+            session={SIGNED_IN}
+            liveNav={{ url: '/api/live-nav', intervalMs: 2000 }}
+          >
+            <p>body</p>
+          </ServiceShell>
+        </ThemeProvider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/live-nav');
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ credentials: 'same-origin' });
+
+      const links1 = Array.from(
+        container.querySelectorAll('nav[aria-label="Primary navigation"] a'),
+      );
+      expect(links1.map((el) => el.getAttribute('href'))).toEqual([
+        '/',
+        '/runs',
+        '/projects/alpha',
+        '/assistant',
+      ]);
+      expect(links1[1]?.querySelector('[aria-label="1 running"]')).not.toBeNull();
+      expect(links1[2]?.querySelector('[aria-label="Healthy"]')).not.toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const alphaLink = container.querySelector(
+        'nav[aria-label="Primary navigation"] a[href="/projects/alpha"]',
+      );
+      expect(alphaLink?.querySelector('[aria-label="Failed"]')?.textContent).toContain('3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps last good entries on failed or malformed response and drops invalid items', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                { id: 'proj-ok', label: 'Good', href: '/projects/ok', icon: 'projects' },
+                { id: 'proj-hash', label: 'Section', href: '#section', icon: 'tag' },
+                { id: 'proj-ext', label: 'Evil', href: 'https://evil.example/x', icon: 'projects' },
+                { id: 'proj-proto', label: 'Proto', href: '//evil.example/x', icon: 'projects' },
+                { id: 'proj-js', label: 'JS', href: 'javascript:alert(1)', icon: 'projects' },
+                { id: '', label: 'NoId', href: '/noid', icon: 'projects' },
+                { id: 'no-icon', label: 'NoIcon', href: '/noicon' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        )
+        .mockResolvedValueOnce(new Response('server error', { status: 500 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ bad: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const container = mount(
+        <ThemeProvider defaultMode="light">
+          <ServiceShell
+            service={{ slug: 'af-agnt' }}
+            nav={SAMPLE_NAV}
+            session={SIGNED_IN}
+            liveNav={{ url: '/api/live-nav', intervalMs: 500 }}
+          >
+            <p>body</p>
+          </ServiceShell>
+        </ThemeProvider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const hrefs = () =>
+        Array.from(container.querySelectorAll('nav[aria-label="Primary navigation"] a')).map((el) =>
+          el.getAttribute('href'),
+        );
+
+      expect(hrefs()).toEqual(['/', '/runs', '/projects/ok', '#section', '/assistant']);
+
+      // Minimum interval is 1000ms even when intervalMs=500
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(hrefs()).toEqual(['/', '/runs', '/projects/ok', '#section', '/assistant']);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(hrefs()).toEqual(['/', '/runs', '/projects/ok', '#section', '/assistant']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not request liveNav while the document is hidden or overlap in-flight requests', async () => {
+    vi.useFakeTimers();
+    try {
+      let visibility: DocumentVisibilityState = 'hidden';
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => visibility,
+      });
+
+      let resolveFetch!: (res: Response) => void;
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      mount(
+        <ThemeProvider defaultMode="light">
+          <ServiceShell
+            service={{ slug: 'af-agnt' }}
+            nav={SAMPLE_NAV}
+            session={SIGNED_IN}
+            liveNav={{ url: '/api/live-nav', intervalMs: 1000 }}
+          >
+            <p>body</p>
+          </ServiceShell>
+        </ThemeProvider>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Become visible: next tick starts one request, and while pending it does not overlap
+      visibility = 'visible';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFetch(
+          new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops polling on unmount and does not poll when signed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      // Signed out: never fetches
+      mount(
+        <ThemeProvider defaultMode="light">
+          <ServiceShell
+            service={{ slug: 'af-agnt' }}
+            nav={SAMPLE_NAV}
+            session={null}
+            liveNav={{ url: '/api/live-nav', intervalMs: 1000 }}
+          >
+            <p>body</p>
+          </ServiceShell>
+        </ThemeProvider>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Signed in, then unmount: stops polling
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <ThemeProvider defaultMode="light">
+            <ServiceShell
+              service={{ slug: 'af-agnt' }}
+              nav={SAMPLE_NAV}
+              session={SIGNED_IN}
+              liveNav={{ url: '/api/live-nav', intervalMs: 1000 }}
+            >
+              <p>body</p>
+            </ServiceShell>
+          </ThemeProvider>,
+        );
+      });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

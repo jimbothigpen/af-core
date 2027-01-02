@@ -184,3 +184,57 @@ it('reads an SQLite CHECK that holds parentheses in full', () => {
   const findings = checkDatabase('sqlite', tables).findings;
   expect(findings.filter((f) => f.table === 'flags' && f.rule === 7)).toEqual([]);
 });
+
+it('accepts SQLite FTS5 and shadow tables created by core fullTextMigrations', async () => {
+  const dir = fixture();
+  const file = join(dir, 'fulltext.sqlite');
+  const db = await coreDb.createDbClient({ backend: 'sqlite', sqlitePath: file, env: {} });
+  await coreDb.runAdvisoryMigrations(db, {
+    migrations: [
+      ...coreDb.coreMigrations,
+      {
+        id: 'create_notes',
+        pg: [],
+        sqlite: [
+          "CREATE TABLE notes (id text PRIMARY KEY, tenant_id text NOT NULL DEFAULT 'default', title text, body text, created_at integer NOT NULL, updated_at integer NOT NULL)",
+        ],
+      },
+      ...coreDb.fullTextMigrations({ table: 'notes', idColumn: 'id', columns: ['title', 'body'] }),
+    ],
+  });
+  await db.close();
+
+  const tables = inspectSqlite(file);
+  expect(tables.some((t) => t.name === 'notes_fts')).toBe(true);
+  expect(tables.some((t) => t.name === 'notes_fts_data')).toBe(true);
+
+  const report = checkDatabase('sqlite', tables);
+  expect(report.findings).toEqual([]);
+  const result = await dbCheck(dir, { dbFile: file })({ cwd: dir, timeoutMs: 1000, verbose: false });
+  expect(result.ok, result.output).toBe(true);
+});
+
+it('still reports own fts5 tables, unrecorded <x>_fts tables, and orphan <table>_fts_data tables', async () => {
+  const file = join(fixture(), 'unmanaged-fts.sqlite');
+  const db = new Database(file);
+  db.exec(`
+    CREATE TABLE _af_fulltext_meta (
+      table_name text PRIMARY KEY,
+      id_column text NOT NULL,
+      columns_json text NOT NULL,
+      language text NOT NULL
+    );
+    INSERT INTO _af_fulltext_meta VALUES ('orphans', 'id', '["body"]', 'english');
+    CREATE VIRTUAL TABLE "custom_search" USING fts5(body);
+    CREATE VIRTUAL TABLE "notes_fts" USING fts5(body);
+    CREATE TABLE "orphans_fts_data" (block blob);
+  `);
+  db.close();
+
+  const report = checkDatabase('sqlite', inspectSqlite(file));
+  const reportedTables = new Set(report.findings.map((f) => f.table));
+  expect(reportedTables).toContain('custom_search');
+  expect(reportedTables).toContain('notes_fts');
+  expect(reportedTables).toContain('notes_fts_data');
+  expect(reportedTables).toContain('orphans_fts_data');
+});

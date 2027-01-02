@@ -10,6 +10,9 @@ import { resolveVersion } from '../ops/version.js';
 import { ServiceShell as ClientServiceShell, type ServiceShellProps } from './index.js';
 
 export type {
+  ServiceShellLiveNav,
+  ServiceShellNavBadge,
+  ServiceShellNavBadgeTone,
   ServiceShellNavItem,
   ServiceShellProps,
   ServiceShellService,

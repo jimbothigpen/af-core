@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, getTableColumns, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DEFAULT_TENANT_ID, normalizeTenantId } from '../auth/actor.js';
@@ -28,7 +28,14 @@ import {
 } from '../auth/audit.js';
 import type { DbBackend, DbClient, SqliteDbClient } from './client.js';
 import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
+import { searchFullText, type FullTextExcerptPart, type FullTextWhereClause } from './fullText.js';
 import type { Migration } from './migrate.js';
+import {
+  createTextFilter,
+  DEFAULT_TEXT_FILTER_MAX_CHARS,
+  TextFilterError,
+  type TextFilterResult,
+} from './textSearch.js';
 import type { TransactionClient } from './transaction.js';
 import { withWriteLock } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
@@ -89,7 +96,7 @@ export interface WriteAuditOptions extends MutationAuditOptions {
 }
 
 export interface AuditListFilter {
-  actor?: string;
+  actor?: string | readonly string[];
   authMethod?: string;
   resourceType?: string;
   resourceId?: string;
@@ -97,6 +104,7 @@ export interface AuditListFilter {
   ip?: string;
   from?: Date | string;
   to?: Date | string;
+  q?: string;
 }
 
 export interface ListAuditParams {
@@ -107,6 +115,7 @@ export interface ListAuditParams {
    */
   allTenants?: boolean;
   filter?: AuditListFilter;
+  search?: string;
   cursor?: string | null;
   limit?: number;
 }
@@ -121,6 +130,9 @@ export interface AuditLogRecord extends AuditLogRow {
   ip?: string | null;
   userAgent?: string | null;
   detailJson?: string | null;
+  rank?: number;
+  excerpt?: string;
+  parts?: FullTextExcerptPart[];
 }
 
 /** A redacted `audit_logs` row, including the `auditMigrations` columns, ready to insert. */
@@ -497,6 +509,131 @@ function isValidPgCursorTimestamp(value: string): boolean {
   return !Number.isNaN(Date.parse(value));
 }
 
+const AUDIT_TEXT_COLUMNS = ['action', 'actor', 'resource_type', 'resource_id', 'summary', 'detail'] as const;
+
+function textFilterToDrizzleSql(result: TextFilterResult, backend: DbBackend): SQL {
+  const chunks: SQL[] = [];
+  if (backend === 'postgres') {
+    let lastIndex = 0;
+    for (const match of result.sql.matchAll(/\$(\d+)/g)) {
+      const idx = match.index!;
+      if (idx > lastIndex) {
+        chunks.push(sql.raw(result.sql.slice(lastIndex, idx)));
+      }
+      chunks.push(sql`${result.params[Number(match[1]) - 1]}`);
+      lastIndex = idx + match[0].length;
+    }
+    if (lastIndex < result.sql.length) {
+      chunks.push(sql.raw(result.sql.slice(lastIndex)));
+    }
+  } else {
+    const parts = result.sql.split('?');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i]) chunks.push(sql.raw(parts[i]!));
+      if (i < parts.length - 1) {
+        chunks.push(sql`${result.params[i]}`);
+      }
+    }
+  }
+  return sql.join(chunks, sql.empty());
+}
+
+function buildFullTextWhere(
+  backend: DbBackend,
+  extended: boolean,
+  allTenants: boolean,
+  tenantId: string | null | undefined,
+  filter: AuditListFilter | undefined,
+): FullTextWhereClause | undefined {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  const ph = (): string => (backend === 'postgres' ? `$${params.length + 1}` : '?');
+  const eqCol = (col: string, value: unknown): void => {
+    clauses.push(`"audit_logs"."${col}" = ${ph()}`);
+    params.push(value);
+  };
+
+  if (!allTenants) {
+    eqCol('tenant_id', normalizeTenantId(tenantId ?? DEFAULT_TENANT_ID));
+  }
+  if (filter) {
+    if (filter.actor !== undefined) {
+      if (typeof filter.actor === 'string') {
+        eqCol('actor', filter.actor);
+      } else if (filter.actor.length === 0) {
+        clauses.push('1 = 0');
+      } else {
+        const placeholders = filter.actor.map((a) => {
+          const p = ph();
+          params.push(a);
+          return p;
+        });
+        clauses.push(`"audit_logs"."actor" IN (${placeholders.join(', ')})`);
+      }
+    }
+    if (filter.authMethod !== undefined) eqCol('auth_method', filter.authMethod);
+    if (filter.resourceType !== undefined) eqCol('resource_type', filter.resourceType);
+    if (filter.resourceId !== undefined) eqCol('resource_id', filter.resourceId);
+    if (filter.action !== undefined) eqCol('action', filter.action);
+    if (filter.ip !== undefined) {
+      if (!extended) {
+        throw new Error('listAudit filter.ip requires auditMigrations');
+      }
+      eqCol('ip', filter.ip);
+    }
+    if (filter.from !== undefined) {
+      const fromDate = resolveFilterDate(filter.from, 'from');
+      clauses.push(`"audit_logs"."created_at" >= ${ph()}`);
+      params.push(backend === 'postgres' ? fromDate : fromDate.getTime());
+    }
+    if (filter.to !== undefined) {
+      const toDate = resolveFilterDate(filter.to, 'to');
+      clauses.push(`"audit_logs"."created_at" <= ${ph()}`);
+      params.push(backend === 'postgres' ? toDate : toDate.getTime());
+    }
+  }
+
+  return clauses.length > 0 ? { sql: clauses.join(' AND '), params } : undefined;
+}
+
+function mapAuditRow(
+  r: {
+    id: string;
+    actor: string | null;
+    authMethod: string | null;
+    resourceType: string | null;
+    resourceId: string | null;
+    action: string;
+    summary: string | null;
+    detail: string | null;
+    tenantId: string;
+    createdAt: Date | string | number;
+    detailJsonText: string | null;
+  },
+  extended: boolean,
+): AuditLogRecord {
+  const base: AuditLogRecord = {
+    id: r.id,
+    actor: r.actor,
+    authMethod: r.authMethod,
+    resourceType: r.resourceType,
+    resourceId: r.resourceId,
+    action: r.action,
+    summary: r.summary,
+    detail: r.detail,
+    tenantId: r.tenantId,
+    createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
+  };
+  if (extended) {
+    const ext = r as unknown as { ip: string | null; userAgent: string | null; detailJsonText: string | null };
+    base.ip = ext.ip;
+    base.userAgent = ext.userAgent;
+    // jsonb prints with spaces; give the compact form every backend wrote.
+    base.detailJson = ext.detailJsonText === null ? null : JSON.stringify(JSON.parse(ext.detailJsonText));
+  }
+  return base;
+}
+
 /**
  * Lists `audit_logs` rows for a single tenant, or for every tenant with
  * `params.allTenants`, with optional field filters and keyset cursor
@@ -511,18 +648,82 @@ export async function listAudit(
   if (allTenants && params.tenantId) {
     throw new Error('listAudit cannot combine allTenants with a tenantId');
   }
+  if (params.search !== undefined) {
+    if (params.cursor) {
+      throw new Error('listAudit cannot combine search with cursor');
+    }
+    if (params.filter?.q !== undefined) {
+      throw new Error('listAudit cannot combine search with q');
+    }
+    if (!isDbClient(target)) {
+      throw new Error('listAudit with search requires a DbClient');
+    }
+    if (params.search.length > DEFAULT_TEXT_FILTER_MAX_CHARS) {
+      throw new TextFilterError(`Text search query exceeds maximum of ${DEFAULT_TEXT_FILTER_MAX_CHARS} characters`);
+    }
+  }
+
   const extended = await hasAuditExtendedColumns(target, options.backend);
   const { db, table } = resolveInsertTarget(target, options.backend, extended);
   const backend = isDbClient(target) ? target.backend : detectBackend(target, options.backend);
   const maxLimit = options.maxLimit ?? MAX_AUDIT_LIST_LIMIT;
   const limit = resolveAuditLimit(params.limit, maxLimit);
 
+  if (params.search !== undefined) {
+    const where = buildFullTextWhere(backend, extended, allTenants, params.tenantId, params.filter);
+    const hits = await searchFullText(target as DbClient, {
+      table: 'audit_logs',
+      query: params.search,
+      where,
+      limit,
+    });
+    if (hits.length === 0) {
+      return { items: [], nextCursor: null };
+    }
+    const fetchConditions: SQL[] = [inArray(table.id, hits.map((h) => String(h.id)))];
+    if (!allTenants) {
+      fetchConditions.push(eq(table.tenantId, normalizeTenantId(params.tenantId ?? DEFAULT_TENANT_ID)));
+    }
+    const rows = await db
+      .select({
+        ...getTableColumns(table),
+        detailJsonText: extended
+          ? sql<string | null>`cast(${(table as unknown as typeof pgSchema.auditLogsExtended).detailData} as text)`
+          : sql<string | null>`null`,
+      })
+      .from(table)
+      .where(and(...fetchConditions));
+
+    const byId = new Map(rows.map((r) => [r.id, mapAuditRow(r, extended)]));
+    const items: AuditLogRecord[] = [];
+    for (const hit of hits) {
+      const record = byId.get(String(hit.id));
+      if (record) {
+        items.push({
+          ...record,
+          rank: hit.rank,
+          excerpt: hit.excerpt,
+          parts: hit.parts,
+        });
+      }
+    }
+    return { items, nextCursor: null };
+  }
+
   const conditions: SQL[] = allTenants
     ? []
     : [eq(table.tenantId, normalizeTenantId(params.tenantId ?? DEFAULT_TENANT_ID))];
   const filter = params.filter;
   if (filter) {
-    if (filter.actor !== undefined) conditions.push(eq(table.actor, filter.actor));
+    if (filter.actor !== undefined) {
+      if (typeof filter.actor === 'string') {
+        conditions.push(eq(table.actor, filter.actor));
+      } else if (filter.actor.length === 0) {
+        conditions.push(sql`1 = 0`);
+      } else {
+        conditions.push(inArray(table.actor, [...filter.actor]));
+      }
+    }
     if (filter.authMethod !== undefined) conditions.push(eq(table.authMethod, filter.authMethod));
     if (filter.resourceType !== undefined) conditions.push(eq(table.resourceType, filter.resourceType));
     if (filter.resourceId !== undefined) conditions.push(eq(table.resourceId, filter.resourceId));
@@ -535,6 +736,16 @@ export async function listAudit(
     }
     if (filter.from !== undefined) conditions.push(gte(table.createdAt, resolveFilterDate(filter.from, 'from')));
     if (filter.to !== undefined) conditions.push(lte(table.createdAt, resolveFilterDate(filter.to, 'to')));
+    if (filter.q !== undefined) {
+      const textFilter = createTextFilter({
+        backend,
+        columns: AUDIT_TEXT_COLUMNS,
+        query: filter.q,
+      });
+      if (textFilter) {
+        conditions.push(textFilterToDrizzleSql(textFilter, backend));
+      }
+    }
   }
 
   if (params.cursor) {
@@ -572,28 +783,7 @@ export async function listAudit(
 
   const hasMore = rows.length > limit;
   const slice = hasMore ? rows.slice(0, limit) : rows;
-  const items: AuditLogRecord[] = slice.map((r) => {
-    const base: AuditLogRecord = {
-      id: r.id,
-      actor: r.actor,
-      authMethod: r.authMethod,
-      resourceType: r.resourceType,
-      resourceId: r.resourceId,
-      action: r.action,
-      summary: r.summary,
-      detail: r.detail,
-      tenantId: r.tenantId,
-      createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
-    };
-    if (extended) {
-      const ext = r as unknown as { ip: string | null; userAgent: string | null; detailJsonText: string | null };
-      base.ip = ext.ip;
-      base.userAgent = ext.userAgent;
-      // jsonb prints with spaces; give the compact form every backend wrote.
-      base.detailJson = ext.detailJsonText === null ? null : JSON.stringify(JSON.parse(ext.detailJsonText));
-    }
-    return base;
-  });
+  const items: AuditLogRecord[] = slice.map((r) => mapAuditRow(r, extended));
 
   const last = slice[slice.length - 1];
   const nextCursor = hasMore && last ? encodeCursor({ createdAt: last.cursorCreatedAt ?? last.createdAt, id: last.id }) : null;

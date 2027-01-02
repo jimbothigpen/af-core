@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- **Non-breaking** (`@agent-fabric/core`): `listAudit` takes `filter.q` (text filter), `search` (ranked full-text search, which needs a `fullTextMigrations` index on `audit_logs`) and a list for `filter.actor`; `createAuditRoutes` serves `q` and `search` and takes `actorIds` to widen `actor`. A `search` over 256 characters is refused, on the route with `400` `invalid_query`.
+- **Non-breaking** (`@agent-fabric/core`): `fullTextMigrations` takes `replaces` to adopt a hand-made PostgreSQL `tsvector` column and indexes instead of duplicating them.
+- **Non-breaking** (`@agent-fabric/core`): `ServiceShell` takes a `badge` on `nav` items and `liveNav`, which refreshes the items from a same-origin URL while a person is signed in.
+- **Non-breaking** (`@agent-fabric/core`): `renderOAuthConsentPage` (`@agent-fabric/core/auth`) renders the OAuth consent page as a form that works without client JavaScript.
+- **Non-breaking** (`@agent-fabric/core`): `McpServerRegistry.tenantIds()` lists the tenants with saved MCP servers, for background work only; a hand-written registry object must add it.
+- **Non-breaking** (`@agent-fabric/core`): `temporaryDb('sqlite')` (`@agent-fabric/core/testing`) takes `file: true` for a real temporary SQLite file and, with it, `dataDir: true` to place that file in a temporary data directory.
+- **Non-breaking** (`@agent-fabric/core`): `listenFakeOidcProvider` (`@agent-fabric/core/testing`) serves the fake OIDC provider on a real local socket, with a `handle` hook for redirects and other routes and a record of requests.
+
+### Changed
+
+- **Non-breaking** (`@agent-fabric/core`): `createDbInfraStore` imports a legacy `bootstrap.json` as marked rows, so a server the environment names wins over it; without `APP_ENCRYPTION_KEY` the file is used in memory only. Rows imported by earlier releases keep winning over the environment.
+
+### Fixed
+
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a bootstrap or settings file name that a service passes to core's `loadBootstrapConfig` or `resolveBootstrapPath` as own saved settings.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports `api_keys` SQL in a migration file as an own key table; table builder calls still count.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a file written by a function that runs `git` as an own file upload store, unless such a function is itself named for an upload or a blob.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports URL parameter changes that only set or delete fixed, non-search keys as own search state.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a component that renders core's `ActivityList`, and no list or table element of its own, as an own activity feed.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a `/v1/models` path in a map of three or more literal `/api/` routes that the file does not request from as own model discovery.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports `brief.json`, `proxy.json` or `token.json` in `summary`, `description` or `returns` prose as an own run-folder schema.
+- **Non-breaking** (`@agent-fabric/verify`): `--checks db` treats the SQLite FTS5 tables of core's `fullTextMigrations` as core tables, with no finding or hint.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a same-file wrapper over core's `createMcpClient` that is passed `tools/list` or `tools/call` as an own MCP sender, unless the wrapper builds the request itself.
+
 ## 0.4.28 — 2027-01-02
 
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports `sql`-tag `to_tsquery` and `phraseto_tsquery` full-text search, Next.js `headers().get('authorization')` Bearer checks, and array-form audit inserts.
