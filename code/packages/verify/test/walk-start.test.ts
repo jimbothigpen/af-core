@@ -73,8 +73,8 @@ describe('walk with its own start program', () => {
     expect(second.pid).not.toBe(first.pid);
     for (const start of [first, second]) {
       expect(start).toMatchObject({ HOSTNAME: '127.0.0.1', PUBLIC_URL: local.base, NODE_ENV: 'production' });
-      expect(start.local).toBeUndefined();
-expect(local.base).toBe(`http://127.0.0.1:${start.PORT}`);
+      expect(start).not.toHaveProperty('local');
+      expect(local.base).toBe(`http://127.0.0.1:${start.PORT}`);
     }
   }, 30_000);
 

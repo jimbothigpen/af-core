@@ -11,7 +11,7 @@ Production supports SQLite and local blob storage, including with `NODE_ENV=prod
 
 1. Keep `NODE_ENV=production` and the required production authentication and encryption secrets. Local storage does not disable those checks.
 2. Remove service-owned production SQLite/local-blob guards, including startup checks that require `DATABASE_URL` solely because `NODE_ENV=production`. Updating core alone cannot remove those guards from a service.
-3. Remove imports and calls of `assertProductionDatabase()` from `@agent-fabric/core/db`; that API is removed. Keep `assertHaTopology` for HA checks, passing both database and cache backends.
+3. `assertProductionDatabase()` is deprecated: it no longer throws, it only logs the local-storage warning. From `@agent-fabric/core/db`, remove the call, and any test that expects it to throw. Keep `assertHaTopology` for HA checks, passing both database and cache backends.
 4. Choose local or external storage. For SQLite, leave PostgreSQL settings unset or use `DB_BACKEND=sqlite` without conflicting PostgreSQL settings. Keep existing PostgreSQL and S3 settings if using those backends; no data migration is required merely to upgrade.
 5. For persistent local data, set `DATA_DIR` if needed and add an optional deployment mount at `${DATA_DIR}/data`. Without a mount, accept ephemeral data. Do not add a Dockerfile `VOLUME` declaration.
 6. Before removing or changing an existing mount, back up the database and blobs and import any legacy `bootstrap.json` that is still needed; see [infra-settings](infra-settings.md). Moving between backends requires migrating existing rows and blob keys; core has no tool to copy SQLite rows to PostgreSQL.

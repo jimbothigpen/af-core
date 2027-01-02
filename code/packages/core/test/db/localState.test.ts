@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertCoreEnv, localStateWarning, warnLocalStateInProduction } from '../../src/config/index.js';
 import { resetLocalStateWarnings } from '../../src/config/localState.js';
-import { createDbClient, resolveBackend } from '../../src/db/index.js';
+import { assertProductionDatabase, createDbClient, resolveBackend } from '../../src/db/index.js';
 import { createReadyHandler } from '../../src/ops/index.js';
 import { createBlobStorage, LocalStorageProvider } from '../../src/storage/index.js';
 import { Readable } from 'node:stream';
@@ -35,6 +35,11 @@ describe('SQLite in production', () => {
     await client.close();
     expect(warnings()).toMatch(/SQLite/);
     expect(warnings()).toMatch(/volume/);
+  });
+
+  it('is not refused by the deprecated start check, which only warns', () => {
+    expect(() => assertProductionDatabase(production())).not.toThrow();
+    expect(warnings()).toMatch(/SQLite/);
   });
 
   it('is allowed in memory and when chosen in code', async () => {

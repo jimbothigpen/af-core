@@ -211,6 +211,18 @@ export function resolveSqlitePath(env: NodeJS.ProcessEnv = process.env, options:
   return resolve(/* turbopackIgnore: true */ join(dataDir, 'data', 'db.sqlite'));
 }
 
+const SQLITE_IN_USE = { state: 'SQLite', instead: 'set DATABASE_URL to a PostgreSQL database' };
+
+/**
+ * @deprecated Since 0.4.28 a production process may run on SQLite, so this refuses
+ * nothing: it logs the local-storage warning. Kept so that existing start code
+ * still builds; remove the call.
+ */
+export function assertProductionDatabase(env: NodeJS.ProcessEnv = process.env): void {
+  if (resolveBackend(env) !== 'sqlite') return;
+  warnLocalStateInProduction(env, SQLITE_IN_USE);
+}
+
 function parsePort(raw: string | number | undefined, source: string): number | undefined {
   if (raw === undefined) return undefined;
   const num = typeof raw === 'number' ? raw : Number(raw.trim());
@@ -504,12 +516,7 @@ export async function createDbClient<
   if (options.assertHa !== false) {
     assertHaTopology({ backend, cache: resolveCacheBackend(env), env });
   }
-  if (backend === 'sqlite') {
-    warnLocalStateInProduction(env, {
-      state: 'SQLite',
-      instead: 'set DATABASE_URL to a PostgreSQL database',
-    });
-  }
+  if (backend === 'sqlite') warnLocalStateInProduction(env, SQLITE_IN_USE);
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
 }
 

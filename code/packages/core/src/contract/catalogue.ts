@@ -58,6 +58,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     exports: {
       '@agent-fabric/core/db': [
         'createDbClient',
+        'assertProductionDatabase',
         'createDbSingleton',
         'borrowDbClient',
         'findSslAddressParams',

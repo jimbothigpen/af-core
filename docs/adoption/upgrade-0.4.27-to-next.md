@@ -12,7 +12,7 @@ Install `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` 
 
 Production now supports SQLite and local blobs without a required volume. PostgreSQL and Redis are optional for a single replica; HA requires both. To keep local files across container replacement, optionally mount `${DATA_DIR}/data` (or the working directory's `data` directory when `DATA_DIR` is unset). Without a mount, local data is ephemeral. S3 remains optional.
 
-Remove service-owned production SQLite/local-blob guards and startup checks that require PostgreSQL solely because `NODE_ENV=production`. Remove imports and calls of `assertProductionDatabase()`; it is no longer exported by `@agent-fabric/core/db`. Updating the dependency does not remove guards copied into service code. Keep production secret checks and HA topology checks.
+Remove service-owned production SQLite/local-blob guards and startup checks that require PostgreSQL solely because `NODE_ENV=production`. `assertProductionDatabase()` is deprecated: it no longer throws, it only logs the local-storage warning. Remove the call, and any test that expects it to throw. Updating the dependency does not remove guards copied into service code. Keep production secret checks and HA topology checks.
 
 `AF_TEST_ALLOW_LOCAL_STATE` and its `_FILE` form are ignored; remove them from tests and deployments. `/api/ready` no longer reports `testLocalStateAllowed`; update readiness assertions. See the [storage upgrade checklist](./upgrade-no-persistent-disk.md) and run the [standalone check](./standalone.md).
 
