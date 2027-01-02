@@ -1,6 +1,6 @@
-# Upgrading from 0.4.27 to the next release
+# Upgrading from 0.4.27 to 0.4.28
 
-The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role and is Breaking (see step 11). `local-state` now rejects only Dockerfile `VOLUME` declarations; production supports local storage (see step 1). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9). An HA deployment on PostgreSQL without a shared Redis is also Breaking: `createDbClient` refuses it (see step 1).
+Release 0.4.28 adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role and is Breaking (see step 11). `local-state` now rejects only Dockerfile `VOLUME` declarations; production supports local storage (see step 1). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9). An HA deployment on PostgreSQL without a shared Redis is also Breaking: `createDbClient` refuses it (see step 1).
 
 The example is `code/template`: `src/lib/assistant.ts`, `src/lib/examples.ts`, `src/lib/models.ts` and the routes under `src/app`.
 
@@ -432,7 +432,7 @@ Every other `alignment.noPlace` entry now fails, whatever its text. Only these i
 | Id | Only for |
 | --- | --- |
 | `af-keys-introspection` | the service `af-keys` (the name in its `package.json`, `go.mod` or `pyproject.toml`) |
-| `ui-oauth-consent` | a service that is not an OAuth authorization server: it serves no authorization server metadata, `/oauth/authorize` or `/oauth/token` |
+| `ui-oauth-consent` | a service that is not an OAuth authorization server: it serves no authorization server metadata, `/oauth/authorize` or `/oauth/token`. The check treats it as not applicable there: remove an existing entry and add none |
 
 For any other entry, use core's part, or get the operator's approval and add an exception to `alignment.exceptions` with all of these fields:
 

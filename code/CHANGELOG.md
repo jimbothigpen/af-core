@@ -2,19 +2,18 @@
 
 ## Unreleased
 
+## 0.4.28 — 2027-01-02
+
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now counts `resolveRole` of core's model roles (`defineModelRoles`) as use of `ai-fallback`.
 - **Non-breaking** (`@agent-fabric/core`): `createServiceAgents` now accepts an optional `thinkingLevel` (`'off' | 'low' | 'medium' | 'high'`) for the models it builds itself (retrying once without reasoning parameters on `400`/`422`), and throws a `TypeError` when combined with `modelRoles` (configure `getThinkingLevel` on `ModelRegistry` instead).
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a `LIKE` with a constant pattern written in the SQL, an `audit_logs` read in a migration file, or a function that only builds the context for core's `ModelSlotRunner`.
 - **Non-breaking** (`@agent-fabric/core`): `createA2aHandler` now runs `options.authorize` before returning `400` Parse error or Invalid Request on empty, non-JSON, or non-JSON-RPC bodies, so unauthenticated or unauthorized callers receive `401`/`403`.
-
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a delayed click or focus as a debounced search, a `map` of group names passed to core's `mapRoles` as ad-hoc role mapping, or a `Map` of timers as an introspection TTL cache.
 - **Non-breaking** (`@agent-fabric/models`): `OpenAILLM.generateText` now honours `thinkingLevel` and `getThinkingLevel()` instead of always sending `'off'`, keeping `'off'` as the default.
-
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports custom PII redactors only when replacing personal data patterns or labels, not secrets, credentials, or file paths.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports pathname matching only for incoming request path dispatch, bootstrap config file I/O only for bootstrap or saved-settings files, and `tsvector` only in SQL or schema definitions.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports debounced search inputs only for non-zero delayed actions driven by a search input, custom scope checks only when granting or refusing a request by a caller's right, and ad-hoc group-to-role mapping only when code turns identity-provider groups into a role itself.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports `LIKE`/`ILIKE` only inside SQL, custom `Bearer` middleware only when reading an incoming `Authorization` header, and `db-errors` only when a pg or SQLite error's `message` or `detail` goes into a response.
-
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now also detects `redis` v4 `createClient()` and `new IORedis.Cluster()`, arrow-function and method forms of custom role fallback runners and gateway endpoint resolvers, and `.replaceAll()` or non-standard redaction placeholders in custom PII redactors.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a bound `sql` tag `LIKE` or `ILIKE` on an id column cast to text as own `db-text-filter`; bound text searches and concatenated `LIKE`/`ILIKE` queries are still reported.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` reports own idempotency only for an `idempotency_keys` table definition or query; an `idempotency_key` column on another table is no longer reported.
@@ -24,12 +23,11 @@
 - **Non-breaking** (`@agent-fabric/core`, af-template): `SettingsPage.warning` displays a production local-state notice; the template passes the same SQLite warning used in its logs.
 - **Non-breaking** (`@agent-fabric/core`): agent action/proposal routes return `404` on malformed percent-encoded IDs instead of throwing `URIError`, and `createServiceProtocols` reports a plain status error without upstream body text when `options.chat` returns an empty or non-JSON error response.
 
-Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0.4.27-to-next.md).
+Upgrade steps for a service: [upgrade-0.4.27-to-0.4.28](../docs/adoption/upgrade-0.4.27-to-0.4.28.md).
 
 ### Added
 
 - **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --alignment` now asks for an optional core capability only when the service's own code does that work (state `not-applicable` when absent, needing no `alignment.noPlace` or `alignment.exceptions` entry; stale `noPlace`/`exceptions` entries for absent work are reported as removable). Parts every `af-` service must have remain always required (`everyService: true`), used yet or not: embedded agents, chat, model lists, A2A, and settings for all inference and helper models (including reranker, speech, and OCR). `capability-catalogue` usage in test files now counts, and source parse errors fail `--alignment` closed.
-
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` reports own URL search state, task loops, audit inserts and API key tables only where the code does that work; a bare `new URLSearchParams()`, timer, `.insert()` or the word `api_keys` is no longer a finding.
 - **Breaking** (`@agent-fabric/core`): `createDbClient` now refuses HA (`HA_MODE`, or `REPLICAS` above 1) with PostgreSQL until a shared Redis is configured (`REDIS_URL` or `REDIS_SENTINELS`, each also as `_FILE`, and not `REDIS_BACKEND=memory`); before, it refused only SQLite. Configure Redis before upgrading such a deployment (step 1 of the upgrade guide). A single replica still opens PostgreSQL without Redis, and SQLite without either.
 - **Non-breaking** (`@agent-fabric/verify`): new opt-in check `standalone` (`af-verify --only standalone <dir>`) starts the built service with no PostgreSQL, Redis or peer settings, as `walk --local` does, and requires `/api/ready` to answer `ready`. See [run a service alone](../docs/adoption/standalone.md).
@@ -45,7 +43,6 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 - **Non-breaking** (`@agent-fabric/core`): new option `version` of `createServiceAgents` for the agent card. Without it the card names the service's own version (`SERVICE_VERSION`, `BUILD_VERSION`, else `package.json`) instead of always `1.0.0`.
 - **Non-breaking** (`@agent-fabric/core`): `/api/v1/chat/completions` `usage` of `createServiceAgents` is the model's own usage summed over the turn's model calls, estimated for a call whose provider reports none. `createChatCompletionsHandler` takes `usage` from `complete`, and without it estimates over all messages of the request, not only the last one.
 - **Non-breaking** (`@agent-fabric/core`): in the Assistant, AG-UI and chat completions, text written after a tool call starts after a blank line. `createAgentRunner` streams the model's text unchanged.
-
 - **Non-breaking** (`@agent-fabric/core`): new option `mcpServers` of `createAssistantRoutes` (in `createAssistantEntryRoutes`: `settings.mcpServers`). The Assistant offers the read-only tools of the MCP servers the signed-in person may use and has on; tools not declared read-only are not offered. `createServiceAgents` takes the same option, and af-template passes its registry. `McpClient` has an optional `close()`, and its `listTools` takes an `AbortSignal`.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` counts an Assistant mounted with `mcpServers` (also through `createServiceAgents`) as a use of `mcp-client`.
 - **Non-breaking** (`@agent-fabric/core`): new type `RerankEndpoint`, a `/rerank` model; `RerankerClient` of `@agent-fabric/models` is one.
@@ -68,7 +65,6 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 - **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` counts an import as a use only when the file reads the imported name; an import the file never reads is dead code and answers nothing.
 - **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --alignment` counts `db-pagination` as used when a service mounts core's API key or audit routes, and `webhook-delivery` as used when a service configures `createMcpHandler` event webhooks (`eventOptions.webhooks`). Neither needs an import or a sender of its own.
 - **Non-breaking** (`@agent-fabric/core`): catalogue entry `includedIn` names now also match imports from `@agent-fabric/models`. `in-memory-rate-limiter`, `bootstrap-config` and `reranking` are answered as used by a service that reads `createRateLimiter`, `createDbInfraStore` or `rerankDocuments`.
-
 - **Breaking** (`@agent-fabric/verify`): `af-verify --alignment` refuses every `alignment.noPlace` entry unless its id is on core's reviewed allow-list and the id's condition holds. The list has two ids: `af-keys-introspection`, only for the service `af-keys`, and `ui-oauth-consent`, only for a service that is not an OAuth authorization server (it serves no authorization server metadata, `/oauth/authorize` or `/oauth/token`). Every other entry has a place in every `af-` service (chat, model lists, agents, A2A, reranker, speech, OCR), so a service uses core's part for the entry or adds an approved exception (`id`, `reason`, `coreLacks`, `approvedBy`, `files`) in `alignment.exceptions` in `af-verify.json` instead. See step 8 of the upgrade guide.
 - **Breaking** (`@agent-fabric/core`): `confirmPendingAction` of `createDataAgent` needs the confirming actor, with a `subject` and the tool's right, and refuses a pending action older than 15 minutes. It runs an action once: a second call is refused, also while the first is still running or after the tool failed. Pass the signed-in actor as the second argument; to retry a failed action, ask the agent again.
 - **Breaking** (`@agent-fabric/core`): the data agent of af-keys accepts only read tools, and the data agent of every service refuses a right in the `settings` area (for example `wiki:settings:write`). Such a tool now throws `DataAgentToolError` (`createServiceAgents` and `createDataAgent` at start). Remove it from the tools given to the data agent.

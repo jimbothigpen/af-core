@@ -376,7 +376,7 @@ For OpenAPI, combine `buildAssistantOpenApiRoutes()` with the `actions` routes o
 
 ### Both agents in one call
 
-Upgrading a service: [from 0.4.27 to the next release](../../../docs/adoption/upgrade-0.4.27-to-next.md).
+Upgrading a service: [from 0.4.27 to 0.4.28](../../../docs/adoption/upgrade-0.4.27-to-0.4.28.md).
 
 `createServiceAgents` wires the settings agent and the data agent. Beyond its db,
 settings, auth and audit objects a service declares only `tools` and `knowledge`:
@@ -442,7 +442,7 @@ older method names) passes them in `a2a: { skills, methods }`. Core lists them
 in the agent card, checks each one's `right` before its handler, hands it the
 `actor` (`subject`, `tenantId`, `rights`) and answers `Internal error` for
 anything but an `A2aError`. See
-[step 5 of the upgrade guide](../../../docs/adoption/upgrade-0.4.27-to-next.md#a-service-with-its-own-a2a-api).
+[step 5 of the upgrade guide](../../../docs/adoption/upgrade-0.4.27-to-0.4.28.md#a-service-with-its-own-a2a-api).
 
 Messages that reach a model are limited per actor (tenant and subject): 30 a
 minute, counted together over the Assistant chat, chat completions, AG-UI and
