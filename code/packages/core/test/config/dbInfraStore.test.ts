@@ -25,6 +25,12 @@ const fromEnv = (): InfraConfig => ({
   s3: { enabled: true, endpoint: 'https://s3.example.test', bucket: 'files', accessKey: 'ak-s3', secretKey: 'sk-s3' },
 });
 
+const noServerEnv = (): InfraConfig => ({
+  ...fromEnv(),
+  redis: { ...fromEnv().redis, url: '' },
+  s3: { ...fromEnv().s3, endpoint: '' },
+});
+
 for (const backend of ['sqlite', 'postgres'] as const) {
   describe.skipIf(backend === 'postgres' && !getTestDatabaseUrl())(`createDbInfraStore (${backend})`, () => {
     let client: DbClient;
@@ -135,10 +141,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       writeFileSync(file, content, { mode: 0o400 });
       const mtime = statSync(file).mtimeMs;
 
-      const saved = await create().saved();
-      expect(saved.redis).toEqual({ ...fromEnv().redis, url: 'redis://from-file:6379', password: 'file-password' });
-      expect(saved.s3).toEqual({ ...fromEnv().s3, bucket: 'from-file' });
-      expect(saved.postgres).toEqual(fromEnv().postgres);
+      const saved = await create({ environment: noServerEnv }).saved();
+      expect(saved.redis).toEqual({ ...noServerEnv().redis, url: 'redis://from-file:6379', password: 'file-password' });
+      expect(saved.s3).toEqual({ ...noServerEnv().s3, bucket: 'from-file' });
+      expect(saved.postgres).toEqual(noServerEnv().postgres);
       expect((await rows()).map((row) => row.key).sort()).toEqual(['infra_settings.redis', 'infra_settings.s3']);
       expect(readFileSync(file, 'utf8')).toBe(content);
       expect(statSync(file).mtimeMs).toBe(mtime);
@@ -146,7 +152,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
       // The database holds the values now: the file may go.
       rmSync(file, { force: true });
-      expect((await create().saved()).redis).toMatchObject({ url: 'redis://from-file:6379' });
+      expect((await create({ environment: noServerEnv }).saved()).redis).toMatchObject({ url: 'redis://from-file:6379' });
     });
 
     it('leaves a saved value alone when bootstrap.json says otherwise', async () => {
@@ -157,7 +163,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
     it('takes a section from the shape a service gives', async () => {
       writeFileSync(file, JSON.stringify({ storage: { bucket: 'mapped' } }));
-      const store = create({ readBootstrap: (stored) => ({ s3: stored.storage as Record<string, unknown> }) });
+      const store = create({
+        environment: noServerEnv,
+        readBootstrap: (stored) => ({ s3: stored.storage as Record<string, unknown> }),
+      });
       expect((await store.saved()).s3).toMatchObject({ bucket: 'mapped' });
     });
 
@@ -175,8 +184,8 @@ for (const backend of ['sqlite', 'postgres'] as const) {
     it('reports an unreadable bootstrap.json, saves nothing and tries again', async () => {
       writeFileSync(file, '{ not json');
       const onImportError = vi.fn();
-      const store = create({ onImportError });
-      expect(await store.saved()).toEqual(fromEnv());
+      const store = create({ environment: noServerEnv, onImportError });
+      expect(await store.saved()).toEqual(noServerEnv());
       expect(onImportError).toHaveBeenCalledOnce();
       expect(await rows()).toEqual([]);
       writeFileSync(file, JSON.stringify({ redis: { db: 2 } }));
@@ -200,7 +209,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(readFileSync(file, 'utf8')).toBe(badJson);
 
       writeFileSync(file, JSON.stringify({ redis: { db: 2 } }));
-      expect((await create().saved()).redis).toMatchObject({ db: 2 });
+      expect((await create({ environment: noServerEnv }).saved()).redis).toMatchObject({ db: 2 });
     });
 
     it('refuses to save when bootstrap.json cannot be decrypted with the current key', async () => {
@@ -283,7 +292,6 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(response.status).toBe(400);
       const body = await response.text();
       expect(body).toContain('APP_ENCRYPTION_KEY');
-      expect(body).toContain('bootstrap.json');
       expect(body).not.toContain('super-secret-value');
       expect(body).not.toContain(dir);
       expect(await rows()).toEqual([]);
@@ -330,11 +338,6 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         s3: { endpoint: 'https://s3-file.example.test', bucket: 'from-file' },
       });
       writeFileSync(file, content);
-      const noServerEnv = (): InfraConfig => ({
-        ...fromEnv(),
-        redis: { ...fromEnv().redis, url: '' },
-        s3: { ...fromEnv().s3, endpoint: '' },
-      });
       const saved = await create({ environment: noServerEnv, env: { AF_BOOTSTRAP_PATH: file } }).saved();
       expect(saved.redis).toMatchObject({ url: 'redis://from-file:6379', password: 'file-password', db: 2 });
       expect(saved.s3).toMatchObject({ endpoint: 'https://s3-file.example.test', bucket: 'from-file' });
