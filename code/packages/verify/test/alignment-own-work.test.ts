@@ -110,6 +110,30 @@ describe('API key table', () => {
   });
 });
 
+describe('API key table in a migration file', () => {
+  const rule = 'custom API key tables';
+  const migrations = ['src/lib/db/migrate.ts', 'src/lib/db/migrations/x.ts'];
+  const statements = [
+    'export const q = "UPDATE api_keys SET revoked = true";',
+    'export const q = "SELECT id FROM api_keys";',
+    'db.exec(`CREATE TABLE IF NOT EXISTS api_keys (id text)`);',
+  ];
+
+  it.each(statements)('is not an SQL string in a migration file: %s', (statement) => {
+    expect(found(rule, Object.fromEntries(migrations.map((file) => [file, statement])))).toEqual([]);
+  });
+
+  it.each(statements)('is the same SQL string outside a migration file: %s', (statement) => {
+    expect(found(rule, { 'src/keys.ts': statement })).toEqual(['src/keys.ts']);
+  });
+
+  it('is a table builder call in a migration file', () => {
+    expect(found(rule, {
+      'src/lib/db/migrate.ts': 'export const keys = pgTable("api_keys", {});',
+    })).toEqual(['src/lib/db/migrate.ts']);
+  });
+});
+
 describe('hand-written MCP call', () => {
   const rule = 'hand-written JSON-RPC calls to MCP servers';
 
