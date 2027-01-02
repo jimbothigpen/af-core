@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createActor,
@@ -23,8 +24,24 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
       beforeEach(async () => {
         if (backend === 'postgres') {
-          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_audit_routes');
-          client = await schema.createClient({ env: {} });
+          const baseUrl = getTestDatabaseUrl()!;
+          const pool = new pg.Pool({ connectionString: baseUrl, max: 1 });
+          let trgmSchema: string | null = null;
+          try {
+            await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm').catch(() => {});
+            const res = await pool.query<{ nspname: string }>(
+              `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'`,
+            );
+            trgmSchema = res.rows[0]?.nspname ?? null;
+          } finally {
+            await pool.end();
+          }
+          schema = await createPgTestSchema(baseUrl, 'af_audit_routes');
+          const url = new URL(schema.databaseUrl);
+          if (trgmSchema) {
+            url.searchParams.set('options', `-csearch_path=${schema.schemaName},${trgmSchema}`);
+          }
+          client = await createDbClient({ assertHa: false, backend: 'postgres', databaseUrl: url.toString(), env: {} });
         } else {
           client = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
         }

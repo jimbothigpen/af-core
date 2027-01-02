@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
+import pg from 'pg';
 import { encodeCursor, InvalidCursorError } from '../../src/db/cursor.js';
 import { paginate } from '../../src/mcp/paginate.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -977,8 +978,23 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
     beforeEach(async () => {
       if (backend === 'postgres') {
+        const pool = new pg.Pool({ connectionString: testDbUrl!, max: 1 });
+        let trgmSchema: string | null = null;
+        try {
+          await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm').catch(() => {});
+          const res = await pool.query<{ nspname: string }>(
+            `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'`,
+          );
+          trgmSchema = res.rows[0]?.nspname ?? null;
+        } finally {
+          await pool.end();
+        }
         schema = await createPgTestSchema(testDbUrl!, 'af_audit_search');
-        dbClient = await schema.createClient({ env: {} });
+        const url = new URL(schema.databaseUrl);
+        if (trgmSchema) {
+          url.searchParams.set('options', `-csearch_path=${schema.schemaName},${trgmSchema}`);
+        }
+        dbClient = await createDbClient({ assertHa: false, backend: 'postgres', databaseUrl: url.toString(), env: {} });
       } else {
         dbClient = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
       }
