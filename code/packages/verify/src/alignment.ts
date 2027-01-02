@@ -2275,28 +2275,91 @@ function holds(node: ts.Node, path: readonly string[], scan: Scan, bindings: Bin
   return t.isPropertyAccessExpression(node) && into(node.expression, [node.name.text, ...path]);
 }
 
-/** The names under which a file can call core's `createMcpHandler`. */
-function mcpFactoryNames({ source }: Scan): Set<string> {
+/** The names under which a file can call core's `createMcpHandler`, or another named factory. */
+function mcpFactoryNames({ source }: Scan, factory = MCP_FACTORY): Set<string> {
   const t = getTs();
   const found = new Set<string>();
   walkNodes(source.ast, (node) => {
     if (t.isImportDeclaration(node) && literalText(node.moduleSpecifier) === MCP_MODULE) {
       const named = node.importClause?.namedBindings;
-      if (named && t.isNamespaceImport(named)) found.add(`${named.name.text}.${MCP_FACTORY}`);
+      if (named && t.isNamespaceImport(named)) found.add(`${named.name.text}.${factory}`);
       else if (named) {
         for (const element of named.elements) {
-          if ((element.propertyName ?? element.name).text === MCP_FACTORY) found.add(element.name.text);
+          if ((element.propertyName ?? element.name).text === factory) found.add(element.name.text);
         }
       }
     } else if (t.isVariableDeclaration(node) && t.isObjectBindingPattern(node.name) && node.initializer) {
       const loaded = t.isAwaitExpression(node.initializer) ? node.initializer.expression : node.initializer;
       if (loadedModule(loaded) !== MCP_MODULE) return;
       for (const element of node.name.elements) {
-        if ((element.propertyName ?? element.name).getText() === MCP_FACTORY) found.add(element.name.getText());
+        if ((element.propertyName ?? element.name).getText() === factory) found.add(element.name.getText());
       }
     }
   });
   return found;
+}
+
+type LintOption = 'false' | 'other' | undefined;
+
+/** Whether an options value sets `lint` to the literal `false`, another value, or leaves it unset. */
+function lintOption(node: ts.Node, scan: Scan, bindings: Bindings, seen = new Set<ts.Node>()): LintOption {
+  const t = getTs();
+  if (seen.has(node)) return undefined;
+  const inside = new Set(seen).add(node);
+  const into = (next: ts.Node, from = scan): LintOption => lintOption(next, from, bindings, inside);
+  if (t.isParenthesizedExpression(node) || t.isAsExpression(node) || t.isSatisfiesExpression(node) ||
+    t.isNonNullExpression(node)) return into(node.expression);
+  if (node.kind === t.SyntaxKind.FalseKeyword) return 'false';
+  if (t.isConditionalExpression(node)) {
+    const a = into(node.whenTrue);
+    const b = into(node.whenFalse);
+    return a === 'false' || b === 'false' ? 'false' : a ?? b;
+  }
+  if (t.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === t.SyntaxKind.AmpersandAmpersandToken) return into(node.right);
+    if (operator === t.SyntaxKind.BarBarToken || operator === t.SyntaxKind.QuestionQuestionToken) {
+      const a = into(node.left);
+      const b = into(node.right);
+      return a === 'false' || b === 'false' ? 'false' : a ?? b;
+    }
+  }
+  if (t.isObjectLiteralExpression(node)) {
+    // The last property of a name wins, so read from the end.
+    for (const property of [...node.properties].reverse()) {
+      if (t.isSpreadAssignment(property)) {
+        const spread = into(property.expression);
+        if (spread !== undefined) return spread;
+        continue;
+      }
+      if (!(t.isPropertyAssignment(property) || t.isShorthandPropertyAssignment(property))) continue;
+      if (!property.name || !(t.isIdentifier(property.name) || t.isStringLiteral(property.name))) continue;
+      if (property.name.text !== 'lint') continue;
+      return t.isPropertyAssignment(property) ? into(property.initializer) : into(property.name);
+    }
+    return undefined;
+  }
+  if (t.isIdentifier(node)) {
+    if (node.text === 'undefined') return undefined;
+    const bound = boundTo(node, scan, bindings);
+    return bound?.value ? lintOption(bound.value, bound.scan, bindings, inside) : undefined;
+  }
+  return 'other';
+}
+
+/** Lines where the service calls core's `createMcpHandler` with tool linting enabled. */
+function mcpContractLines(scan: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const names = mcpFactoryNames(scan);
+  const lines: number[] = [];
+  if (names.size === 0) return lines;
+  walkNodes(scan.source.ast, (node) => {
+    if (!t.isCallExpression(node) || !names.has(callee(node) ?? '')) return;
+    const options = node.arguments[0];
+    if (options && lintOption(options, scan, bindings) === 'false') return;
+    lines.push(lineOf(node));
+  });
+  return lines;
 }
 
 /** Lines where core's MCP handler is made with event webhooks, which core then delivers. */
@@ -2340,6 +2403,8 @@ function modelRoleLines({ source }: Scan, bindings: Bindings): number[] {
 /** Entries that a configuration of core also uses, beside an import of one of their names. */
 const CONFIGURED_USE: Readonly<Record<string, (scan: Scan, bindings: Bindings) => number[]>> = {
   'webhook-delivery': mcpWebhookLines,
+  // Core's `createMcpHandler` lints its registered MCP tools with `lintTools` unless `lint: false`.
+  'mcp-contract': mcpContractLines,
   // Core's agents, and `resolveRole` of core's model roles, call a role's model through `createFallbackLLM`.
   'ai-fallback': (scan, bindings) => [...serviceAgentsLines(scan), ...modelRoleLines(scan, bindings)],
   // Core's agents rank their knowledge entries with `createReranker` when the `reranker` role has a model.

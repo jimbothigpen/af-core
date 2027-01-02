@@ -4,6 +4,7 @@
 
 ## 0.4.28 — 2027-01-02
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` now counts a `createMcpHandler` call of `@agent-fabric/core/mcp` as use of `mcp-contract` unless the call has `lint: false`, and still reports an own MCP tool naming or schema check.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now counts `resolveRole` of core's model roles (`defineModelRoles`) as use of `ai-fallback`.
 - **Non-breaking** (`@agent-fabric/core`): `createServiceAgents` now accepts an optional `thinkingLevel` (`'off' | 'low' | 'medium' | 'high'`) for the models it builds itself (retrying once without reasoning parameters on `400`/`422`), and throws a `TypeError` when combined with `modelRoles` (configure `getThinkingLevel` on `ModelRegistry` instead).
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a `LIKE` with a constant pattern written in the SQL, an `audit_logs` read in a migration file, or a function that only builds the context for core's `ModelSlotRunner`.
