@@ -548,6 +548,19 @@ describe('resolveS3StorageConfig and createBlobStorage', () => {
     expect(disabledEmpty.backend).toBe('local');
   });
 
+  it('stores blobs on local disk when no S3 setting is given', async () => {
+    for (const s3 of [{}, { S3_ENABLED: '', S3_ENDPOINT: '', S3_BUCKET: '', S3_REGION: '' }]) {
+      const dir = makeTempDir();
+      const provider = createBlobStorage({ env: { DATA_DIR: dir, ...s3 } });
+      expect(provider.backend).toBe('local');
+
+      const payload = Buffer.from('stored locally', 'utf8');
+      await provider.putObject('nested/doc.txt', payload);
+      expect(await provider.getObject('nested/doc.txt')).toEqual(payload);
+      expect(fs.readFileSync(path.join(dir, 'data', 'blobs', 'nested', 'doc.txt'))).toEqual(payload);
+    }
+  });
+
   it('throws and names missing settings when S3 is enabled without endpoint or bucket', () => {
     const dir = makeTempDir();
 

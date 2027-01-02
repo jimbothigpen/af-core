@@ -156,7 +156,11 @@ describe.each([
     ]);
     expect(Object.values(body.roles).every((role) => role.targets.length === 0)).toBe(true);
     const chat = await (await routes.chat()).POST(request('POST', '/api/assistant/chat', session, { input: 'hello' }));
-    expect(((await chat.json()) as { error: string }).error).toBe('no_model_for_role');
+    expect(chat.status).toBe(409);
+    const reply = (await chat.json()) as { error: string; message: string };
+    expect(reply.error).toBe('no_model_for_role');
+    expect(reply.message).toContain('Configure a model in the Models section of Settings');
+    expect(reply.message).toContain('/settings?section=models');
   });
 
   it.skipIf(skip)('refuses callers without the admin right', async () => {

@@ -614,8 +614,10 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
       const res = await route(post('/chat', 'alice', { input: 'Delete page p1' }));
       expect(res.status).toBe(409);
-      const body = (await res.json()) as { error: string };
+      const body = (await res.json()) as { error: string; message: string };
       expect(body.error).toBe('no_model_for_role');
+      expect(body.message).toContain('Configure a model in the Models section of Settings');
+      expect(body.message).toContain('/settings?section=models');
       expect(server.requests).toHaveLength(0);
       expect(await queryDecisionRows(client)).toHaveLength(0);
     });
