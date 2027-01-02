@@ -28,7 +28,10 @@ const { redis, s3 } = await store.saved();
 
 ### An existing `bootstrap.json`
 
-It is found as before (`AF_BOOTSTRAP_PATH`, `XDG_CONFIG_HOME`, `HOME`) and imported for each section that has no saved value. It is never written; remove it after the import. Its `redis` and `s3` objects are read; for another layout pass `readBootstrap: (file) => ({ redis, s3 })`. Database settings in it are ignored: set them in the environment. An unreadable file is reported to `onImportError` and tried again at the next read. A value saved before the file could be read wins over it.
+It is found as before (`AF_BOOTSTRAP_PATH`, `XDG_CONFIG_HOME`, `HOME`) and imported for each section that has no saved row. It is never written; remove it after the import. Its `redis` and `s3` objects are read; for another layout pass `readBootstrap: (file) => ({ redis, s3 })`. Database settings in it are ignored: set them in the environment. An unreadable file is reported to `onImportError` and tried again at the next read. A value saved before the file could be read wins over it.
+
+- With `APP_ENCRYPTION_KEY`, the imported values are saved as rows marked as imported. A server that the environment names (`redis` `url`, `host`, `port` or `sentinelHosts`; `s3` `endpoint`) wins over a marked row, and the row applies only while the environment names no server. Rows imported by earlier releases carry no mark and keep winning over the environment. A save of a section writes an ordinary row.
+- Without the key, the file is used in memory for the life of the process and nothing is stored. The same environment rule applies, and saves still need the key.
 
 ## What the service passes
 

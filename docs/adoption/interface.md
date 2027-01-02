@@ -838,7 +838,9 @@ export function TicketsPage({ session }: { session: { authenticated: boolean; us
 }
 ```
 
-- `nav` items are `{ id, label, href, icon }`; `icon` is required and must be a canonical name from `navIcons` (`NavIconName`, from `@agent-fabric/core/icons`).
+- `nav` items are `{ id, label, href, icon }`, plus an optional `badge`; `icon` is required and must be a canonical name from `navIcons` (`NavIconName`, from `@agent-fabric/core/icons`).
+- `badge` (`{ tone, label, count? }`, tone `neutral`, `active`, `success`, `warning` or `error`) shows a dot in that tone, with `count` beside it when above zero. The label is the badge's accessible name and part of the item's tooltip; with the sidebar collapsed the badge sits on the icon.
+- `liveNav` (`{ url, intervalMs? }`, plain data) refreshes the items while a person is signed in: the shell fetches the same-origin `url` every `intervalMs` (default `5000`, at least `1000`), pauses while the page is hidden, and keeps the last good list when a request fails. The answer is `{ items }`; an item with a known `id` replaces the static one, a new `id` is added, and a static item the answer leaves out stays. Items with a missing field, or an `href` that is not a same-origin path or `#` link, are skipped, and an empty list changes nothing.
 - `Assistant` is always placed last; `Settings` is added by the shell, so leave it out of `nav`.
 - The canonical content frame is fixed; `wide?: boolean` only switches to the full-width frame for tables and boards. `title`, `description`, and `actions` render the canonical `PageHeader`.
 - Render the shell from a server component and pass no `version`: core shows the version `/api/health` reports. A client component gets no version, and `af-verify` fails it.

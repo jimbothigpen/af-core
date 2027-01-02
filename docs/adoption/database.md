@@ -335,6 +335,7 @@ Replace `serviceDir` with the service directory. Relative paths supplied to `--d
 
 - Core's published `tableShape` is authoritative for core-owned tables. A core table without a published shape is reported as not compared; this does not mean its structure passed validation.
 - Missing `updated_at` produces a hint, not a failure. Add it where rows change.
+- On SQLite, the FTS5 tables that core's `fullTextMigrations` create (`<table>_fts` and its shadow tables, as recorded in `_af_fulltext_meta`) are treated as core tables: no column or name finding, no hint, and they are listed as not compared.
 - Natural and composite primary keys are allowed; do not add a surrogate `id` just to satisfy verification.
 - A PostgreSQL `text` column named `id` fails. Use a UUID for an internal `id`, or keep an external identifier in a separate, explicitly named external-ID column.
 
