@@ -22,7 +22,7 @@ function table(backend: 'pg' | 'sqlite', name = 'widgets'): DbTable {
 describe.each(['pg', 'sqlite'] as const)('%s database rules', (backend) => {
   it('accepts a conforming service table', () => expect(checkDatabase(backend, [table(backend)]).findings).toEqual([]));
   it('recognises converter metadata and default core backups without service exceptions', () => {
-    const tables = ['_af_convert_meta', 'users_before_core', 'audit_logs_before_core'].map((name) => ({
+    const tables = ['_af_convert_meta', '_af_fulltext_meta', 'users_before_core', 'audit_logs_before_core'].map((name) => ({
       name, columns: [{ name: 'meta_json', type: 'text' }], indexes: [], foreignKeys: [], checks: [],
     }));
     const report = checkDatabase(backend, tables);

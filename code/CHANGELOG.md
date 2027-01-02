@@ -73,6 +73,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/verify`): the `db` check knows core's `_af_fulltext_meta` table, so a service that uses core full-text search is no longer reported for its name.
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only standalone` also clears model provider and per-role settings (`AF_<SERVICE>_ROLE_<ROLE>`, including `_FILE` forms) from the shell and the service's `.env` files, so the check proves a service starts with no S3 and no model configured.
 - **Non-breaking** (`@agent-fabric/verify`): `af-verify --only standalone` now empties Redis host and port, Sentinel master, S3, OpenBao, PG* and other peer settings (and their `_FILE` forms) and stops the started service's whole process group, with a kill after 5 s, so neither `.env` values nor child processes leak.
 - **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --only model-roles` now recognizes `STANDARD_MODEL_ROLES` passed directly (or via a local `const`) to `defineRoleCatalogue`, while real omissions (including a local `const` that omits roles) still fail; `af-verify --alignment` now counts `createServiceAgents` as a use of `agent-definitions` and `settings-agent`.
