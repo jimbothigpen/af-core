@@ -819,6 +819,12 @@ describe('file upload stores', () => {
       'src/sibling.ts': "export async function handleUpload(data: Buffer) { await fs.writeFile(target, data); }\nexport async function sync(dir: string) { await runGit(dir, ['pull']); }",
     })).toEqual(['src/comment.ts', 'src/name.ts', 'src/other-command.ts', 'src/sibling.ts', 'src/upload.ts']);
   });
+
+  it('is an upload inside a function named for an upload, also when it runs git', () => {
+    expect(found(rule, {
+      'src/upload-git.ts': "async function uploadFile(dir: string, data: Buffer) { await runGit(['add', dir]); await writeFile(`${dir}/upload.bin`, data) }",
+    })).toEqual(['src/upload-git.ts']);
+  });
 });
 
 describe('custom activity feeds', () => {
@@ -855,6 +861,12 @@ describe('custom activity feeds', () => {
     };
     expect(found(rule, files)).toEqual(Object.keys(files).sort());
   });
+
+  it("is a list of its own next to core's ActivityList", () => {
+    expect(found(rule, {
+      'src/both.tsx': `${core} const ActivityFeed = () => { ${load} return <div><ul>{items.map((i) => <li key={i.id}>{i.text}</li>)}</ul><ActivityList load={load} /></div>; };`,
+    })).toEqual(['src/both.tsx']);
+  });
 });
 
 describe('custom /v1/models discovery', () => {
@@ -879,6 +891,17 @@ describe('custom /v1/models discovery', () => {
       'src/not-api.ts': `export const map = { ${others}, models: '/v1/models' };`,
       ...Object.fromEntries(['url', 'path', 'endpoint', 'uri', 'baseURL', "'url'"].map((name, index) =>
         [`src/named-${index}.ts`, `export const map = { ${others}, ${name}: '/api/v1/models' };`])),
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+
+  it('is a route map that the file requests from', () => {
+    const map = "const routes = { chat: '/api/chat', models: '/api/v1/models', embeddings: '/api/embeddings' };";
+    const files = {
+      'src/fetch-member.ts': `${map} await fetch(routes.models);`,
+      'src/fetch-key.ts': `${map} export const load = (k: 'models') => fetch(routes[k]);`,
+      'src/new-url.ts': `${map} export const url = (base: string) => new URL(routes.models, base);`,
+      'src/new-request.ts': `${map} export const request = (base: string) => new Request(\`\${base}\${routes.models}\`);`,
     };
     expect(found(rule, files)).toEqual(Object.keys(files).sort());
   });
