@@ -805,3 +805,27 @@ describe('custom /v1/models discovery', () => {
     expect(found(rule, files)).toEqual(Object.keys(files).sort());
   });
 });
+
+describe('custom run-folder JSON schemas', () => {
+  const rule = 'custom run-folder JSON schemas';
+
+  it('is not documentation prose that names a run file', () => {
+    expect(found(rule, {
+      'src/route.ts': "route('get', `/api/jobs/{id}/run-files/${RUN_FILES[0]}`, 'jobs', { summary: \"Download the job's brief\", returns: 'brief.json file.', errors: [404] });",
+      'src/description.ts': "export const doc = { description: 'The proxy.json the run wrote.' };",
+      'src/quoted-name.ts': "export const doc = { 'summary': `Download token.json of job ${id}` };",
+    })).toEqual([]);
+  });
+
+  it('is a file name, a path or prose outside the documentation properties', () => {
+    const files = {
+      'src/path.ts': "export const file = path.join(dir, 'brief.json');",
+      'src/bare.ts': "export const doc = { returns: 'brief.json' };",
+      'src/other-property.ts': "export const doc = { file: 'the brief.json' };",
+      'src/variable.ts': "export const summary = 'the brief.json';",
+      'src/argument.ts': "export const doc = { summary: describeFile('the brief.json') };",
+      'src/key.ts': "export const doc = { 'the brief.json': summary };",
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+});

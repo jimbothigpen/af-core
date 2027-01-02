@@ -310,6 +310,16 @@ function stringText(node: ts.Node, hole = '?'): string | undefined {
 
 const strings = (pattern: RegExp): Detector => nodes((node) => pattern.test(stringText(node) ?? ''));
 
+/** Prose that is the value of a `summary`, `description` or `returns` property. */
+function isDocProse(node: ts.Node): boolean {
+  const t = getTs();
+  const property = node.parent;
+  if (!t.isPropertyAssignment(property) || property.initializer !== node) return false;
+  const { name } = property;
+  if (!t.isIdentifier(name) && !t.isStringLiteral(name)) return false;
+  return /^(?:summary|description|returns)$/.test(name.text) && /\s/.test(stringText(node) ?? '');
+}
+
 function callee(node: ts.Node): string | undefined {
   const t = getTs();
   if (!t.isCallExpression(node) && !t.isNewExpression(node)) return undefined;
@@ -1939,7 +1949,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     return hasGatewayContext && hasUrlWork;
   }),
   'custom regex PII redactors': nodes(isCustomPiiRedactor),
-  'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
+  'custom run-folder JSON schemas': nodes((node) => /\b(?:brief|proxy|token)\.json\b/i.test(stringText(node) ?? '') && !isDocProse(node)),
   'custom app navigation sidebars': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
     getTs().isJsxOpeningElement(node) &&
