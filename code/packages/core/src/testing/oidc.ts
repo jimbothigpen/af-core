@@ -1,4 +1,5 @@
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createServer } from 'node:http';
 import type { IdTokenClaims, OidcDiscoveryDocument, UserInfoClaims } from '../auth/oidc.js';
 
 export interface FakeOidcProviderOptions {
@@ -182,5 +183,152 @@ export function fakeOidcProvider(options: FakeOidcProviderOptions = {}): FakeOid
     redirectUri,
     fetch: fetchImpl,
     issueCode,
+  };
+}
+
+export interface FakeOidcRequestRecord {
+  method: string;
+  host: string;
+  path: string;
+}
+
+export interface ListenFakeOidcProviderOptions extends FakeOidcProviderOptions {
+  host?: string;
+  handle?: (request: Request) => Response | undefined | Promise<Response | undefined>;
+}
+
+export interface FakeOidcServer extends FakeOidcProvider {
+  port: number;
+  requests: FakeOidcRequestRecord[];
+  close(): Promise<void>;
+}
+
+/**
+ * Starts a local HTTP server wrapping `fakeOidcProvider` so service integration
+ * tests can exercise discovery, token exchange, and custom redirect responses
+ * over a real socket.
+ */
+export async function listenFakeOidcProvider(
+  options: ListenFakeOidcProviderOptions = {},
+): Promise<FakeOidcServer> {
+  const host = options.host ?? '127.0.0.1';
+  const { host: _host, handle, ...providerOptions } = options;
+  const server = createServer();
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(0, host);
+  });
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    server.close();
+    throw new Error('Expected TCP address for fake OIDC server');
+  }
+
+  const port = address.port;
+  const issuer = (options.issuer ?? `http://127.0.0.1:${port}`).replace(/\/+$/, '');
+  const provider = fakeOidcProvider({ ...providerOptions, issuer });
+  const requests: FakeOidcRequestRecord[] = [];
+
+  server.on('request', async (req, res) => {
+    const method = req.method ?? 'GET';
+    const path = req.url ?? '/';
+    const hostHeader = req.headers.host ?? `127.0.0.1:${port}`;
+    requests.push({ method, host: hostHeader, path });
+
+    try {
+      let body: Buffer | undefined;
+      if (method !== 'GET' && method !== 'HEAD') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        }
+        if (chunks.length > 0) {
+          body = Buffer.concat(chunks);
+        }
+      }
+
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const item of value) headers.append(key, item);
+        } else {
+          headers.set(key, value);
+        }
+      }
+
+      const url = new URL(path, `http://${hostHeader}`);
+      const request = new Request(url, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: new Uint8Array(body) } : {}),
+      });
+
+      const handled = handle ? await handle(request) : undefined;
+      const response = handled ?? (await provider.fetch(request));
+
+      res.statusCode = response.status;
+      const setCookies = response.headers.getSetCookie();
+      response.headers.forEach((value, key) => {
+        if (key.toLowerCase() !== 'set-cookie') {
+          res.setHeader(key, value);
+        }
+      });
+      if (setCookies.length > 0) {
+        res.setHeader('set-cookie', setCookies);
+      }
+
+      const responseBody = Buffer.from(await response.arrayBuffer());
+      if (responseBody.length > 0) {
+        res.end(responseBody);
+      } else {
+        res.end();
+      }
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'text/plain');
+      }
+      res.end('Internal Server Error');
+    }
+  });
+
+  let closePromise: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    if (closePromise) return closePromise;
+    if (!server.listening) {
+      server.closeAllConnections();
+      closePromise = Promise.resolve();
+      return closePromise;
+    }
+    closePromise = new Promise<void>((resolve, reject) => {
+      server.close((err) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
+      server.closeAllConnections();
+    });
+    return closePromise;
+  };
+
+  return {
+    ...provider,
+    port,
+    requests,
+    close,
   };
 }

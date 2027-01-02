@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { fakeAfKeys, fakeOidcProvider, temporaryDb } from '@agent-fabric/core/testing';
+import { fakeAfKeys, fakeOidcProvider, listenFakeOidcProvider, temporaryDb } from '@agent-fabric/core/testing';
 import { createAfKeysClient, createOidcClient } from '../src/auth/index.js';
 import { createDbClient } from '../src/db/index.js';
 
@@ -250,5 +250,123 @@ await db.cleanup();`;
       vi.unstubAllEnvs();
       rmSync(parent, { recursive: true, force: true });
     }
+  });
+
+  it('serves fakeOidcProvider over real HTTP for discovery and code exchange', async () => {
+    const server = await listenFakeOidcProvider();
+    try {
+      expect(server.port).toBeGreaterThan(0);
+      expect(server.issuer).toBe(`http://127.0.0.1:${server.port}`);
+
+      const discoveryRes = await fetch(`${server.issuer}/.well-known/openid-configuration`);
+      expect(discoveryRes.status).toBe(200);
+      const discovery = (await discoveryRes.json()) as { issuer: string };
+      expect(discovery.issuer).toBe(server.issuer);
+
+      const client = createOidcClient({
+        issuer: server.issuer,
+        clientId: server.clientId,
+        redirectUri: server.redirectUri,
+        env: {},
+      });
+      const request = await client.createAuthorizationUrl();
+      const code = server.issueCode({
+        nonce: request.nonce,
+        codeChallenge: request.codeChallenge,
+        claims: { sub: 'alice' },
+      });
+      const identity = await client.exchangeAndVerify({
+        code,
+        codeVerifier: request.codeVerifier,
+        nonce: request.nonce,
+      });
+      expect(identity.subject).toBe('alice');
+      expect(server.requests.map((r) => `${r.method} ${r.path}`)).toEqual(
+        expect.arrayContaining([
+          'GET /.well-known/openid-configuration',
+          'POST /token',
+          'GET /jwks',
+        ]),
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('lets handle return a redirect without following and fall through on undefined', async () => {
+    const server = await listenFakeOidcProvider({
+      handle: async (req) => {
+        const url = new URL(req.url);
+        if (url.pathname === '/redirect-me') {
+          return Response.redirect('https://app.example.test/done', 302);
+        }
+        if (url.pathname === '/echo' && req.method === 'POST') {
+          return new Response(await req.text(), { status: 200 });
+        }
+        return undefined;
+      },
+    });
+    try {
+      const redirectRes = await fetch(`${server.issuer}/redirect-me`, { redirect: 'manual' });
+      expect(redirectRes.status).toBe(302);
+      expect(redirectRes.headers.get('location')).toBe('https://app.example.test/done');
+
+      const echoRes = await fetch(`${server.issuer}/echo`, { method: 'POST', body: 'hello-body' });
+      expect(echoRes.status).toBe(200);
+      expect(await echoRes.text()).toBe('hello-body');
+
+      const discoveryRes = await fetch(`${server.issuer}/.well-known/openid-configuration`);
+      expect(discoveryRes.status).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('accepts redirects to 127.0.0.2 when host is 0.0.0.0', async () => {
+    const server = await listenFakeOidcProvider({
+      host: '0.0.0.0',
+      handle: (req) => {
+        const url = new URL(req.url);
+        if (url.pathname === '/start') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: `http://127.0.0.2:${url.port}/landed` },
+          });
+        }
+        if (url.pathname === '/landed') {
+          return new Response('landed', { status: 200 });
+        }
+        return undefined;
+      },
+    });
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/start`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('landed');
+      expect(server.requests).toEqual([
+        { method: 'GET', host: `127.0.0.1:${server.port}`, path: '/start' },
+        { method: 'GET', host: `127.0.0.2:${server.port}`, path: '/landed' },
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('answers 500 without leaking error text when handle throws and closes cleanly', async () => {
+    const server = await listenFakeOidcProvider({
+      handle: () => {
+        throw new Error('internal-secret-boom');
+      },
+    });
+    const issuer = server.issuer;
+    try {
+      const res = await fetch(`${issuer}/.well-known/openid-configuration`);
+      expect(res.status).toBe(500);
+      expect(await res.text()).not.toContain('internal-secret-boom');
+      expect(server.requests).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+    await expect(fetch(`${issuer}/.well-known/openid-configuration`)).rejects.toThrow();
   });
 });

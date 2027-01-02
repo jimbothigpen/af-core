@@ -1867,7 +1867,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'testing',
     title: 'Test fakes and temporary database helper',
     exports: {
-      '@agent-fabric/core/testing': ['fakeAfKeys', 'fakeOidcProvider', 'temporaryDb'],
+      '@agent-fabric/core/testing': ['fakeAfKeys', 'fakeOidcProvider', 'listenFakeOidcProvider', 'temporaryDb'],
     },
     appliesWhen: 'The service writes integration tests against a database, af-keys, or OIDC.',
     replaces: ['hand-rolled mock OIDC servers', 'ad-hoc SQLite temp file setup'],
