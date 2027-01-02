@@ -1404,6 +1404,45 @@ function isPathnameDispatch(node: ts.Node): boolean {
 }
 
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
+const PII_PLACEHOLDER_RE = /\[[A-Z][A-Z0-9_-]{1,24}\]|<[A-Z][A-Z0-9_-]{1,24}>|\*{3,}|\bredacted\b/i;
+const PII_LABEL_RE =
+  /e[-_]?mail|phone|telephone|\btel\b|mobile|ssn|social[-_]?security|(?:credit|debit|payment|bank)[-_]?(?:card|pan)|card[-_]?num|\bcc[-_]?num|\bipv?[46]\b|ip[-_]?addr|(?:person|full|first|last|given|family|sur)[-_]?name|(?:postal|street|home|mailing|billing|shipping)[-_]?address|(?:postal|zip)[-_]?code/i;
+const PII_TAG_RE =
+  /(?:\[|<)(?:E[-_]?MAIL|PHONE|MOBILE|SSN|SOCIAL[-_]?SECURITY|CARD|CREDIT[-_]?CARD|IP|IP[-_]?ADDRESS|NAME|PERSON|ADDRESS|POSTAL[-_]?ADDRESS)(?:[-_]\d+)?(?:\]|>)/i;
+const PII_EMAIL_PATTERN_RE = /@(?:\[|\\[Swd.]|[a-z0-9])/i;
+const PII_PHONE_PATTERN_RE = /(?:\\d|\[0-9\])\{3\}.*(?:\\d|\[0-9\])\{3,4\}.*(?:\\d|\[0-9\])\{4\}/;
+const PII_SSN_PATTERN_RE = /(?:\\d|\[0-9\])\{3\}[^a-z0-9]*(?:\\d|\[0-9\])\{2\}[^a-z0-9]*(?:\\d|\[0-9\])\{4\}/;
+const PII_CARD_PATTERN_RE =
+  /(?:\\d|\[0-9\])\{4\}.*(?:\{3\}|(?:\\d|\[0-9\])\{4\}.*(?:\\d|\[0-9\])\{4\}).*(?:\\d|\[0-9\])\{4\}|(?:\\d|\[0-9\])\{13,19\}/;
+const PII_IP_PATTERN_RE =
+  /(?:\\d|\[0-9\]|25\[0-5\]).*\\..*\{3\}|(?:\\d|\[0-9\])\{1,3\}\\\.(?:\\d|\[0-9\])\{1,3\}\\\.(?:\\d|\[0-9\])\{1,3\}|\[0-9a-f(?:A-F)?\].*:.*\{2,7\}/i;
+
+function isPersonalDataPattern(patternText: string, replacementText: string, fnName: string): boolean {
+  if (PII_LABEL_RE.test(patternText) || PII_LABEL_RE.test(fnName) || PII_TAG_RE.test(replacementText)) return true;
+  if (!/https?:|:\//i.test(patternText) && PII_EMAIL_PATTERN_RE.test(patternText)) return true;
+  return (
+    PII_PHONE_PATTERN_RE.test(patternText) ||
+    PII_SSN_PATTERN_RE.test(patternText) ||
+    PII_CARD_PATTERN_RE.test(patternText) ||
+    PII_IP_PATTERN_RE.test(patternText)
+  );
+}
+
+/** Reports `.replace` / `.replaceAll` calls that redact personal data with a placeholder. */
+function isCustomPiiRedactor(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !/\.replace(?:All)?$/.test(callee(node) ?? '')) return false;
+  const surrounding = surroundingFunction(node);
+  if (!/(?:pii|redact|scrub)/i.test(surrounding)) return false;
+  const pattern = node.arguments[0];
+  const replacement = node.arguments[1];
+  if (!pattern || !replacement) return false;
+  const replacementText = literalText(replacement) ?? replacement.getText();
+  if (!PII_PLACEHOLDER_RE.test(replacementText)) return false;
+  const fnName = surrounding.split(/\s+/, 1)[0] ?? '';
+  return isPersonalDataPattern(pattern.getText(), replacementText, fnName);
+}
+
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
     signsOwnSessionCookies(getTs(), scan.source.ast) ? [1] : ownStoreMembers(scan),
@@ -1638,15 +1677,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const hasUrlWork = /(?:https?:\/\/|url|endpoint|baseUrl|BASE_URL|gateway|host|port)/i.test(body);
     return hasGatewayContext && hasUrlWork;
   }),
-  'custom regex PII redactors': nodes((node) => {
-    const t = getTs();
-    if (!t.isCallExpression(node) || !/\.replace(?:All)?$/.test(callee(node) ?? '')) return false;
-    if (!/(?:pii|redact|scrub)/i.test(surroundingFunction(node))) return false;
-    const replacement = node.arguments[1];
-    if (!replacement) return false;
-    const text = literalText(replacement) ?? replacement.getText();
-    return /\[[A-Z][A-Z0-9_-]{1,24}\]|<[A-Z][A-Z0-9_-]{1,24}>|\*{3,}|\bredacted\b/i.test(text);
-  }),
+  'custom regex PII redactors': nodes(isCustomPiiRedactor),
   'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
   'custom app navigation sidebars': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&

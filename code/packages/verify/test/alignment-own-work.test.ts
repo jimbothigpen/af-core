@@ -366,6 +366,20 @@ describe('own PII redactor', () => {
       'src/phone-replace.ts',
     ]);
   });
+
+  it('flags card number, IP address, person name, and postal address redactors', () => {
+    expect(found(rule, {
+      'src/card.ts': 'export const redactPii = (s: string) => s.replace(/\\b(?:\\d{4}[-\\s]?){3}\\d{4}\\b/g, "***");',
+      'src/ip.ts': 'export const scrubPii = (s: string) => s.replaceAll(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, "<IP>");',
+      'src/name.ts': 'export const redactPersonName = (s: string, fullName: string) => s.replaceAll(fullName, "[REDACTED]");',
+      'src/address.ts': 'export const scrubAddress = (s: string, postalAddress: string) => s.replace(postalAddress, "[ADDRESS]");',
+    })).toEqual([
+      'src/address.ts',
+      'src/card.ts',
+      'src/ip.ts',
+      'src/name.ts',
+    ]);
+  });
 });
 
 describe('custom Bearer key middleware', () => {
