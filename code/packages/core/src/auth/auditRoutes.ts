@@ -13,6 +13,8 @@ import {
   type AuditLogRecord,
   type DbAuditTarget,
 } from '../db/audit.js';
+import type { FullTextExcerptPart } from '../db/fullText.js';
+import { TextFilterError } from '../db/textSearch.js';
 import { serviceRightCovers } from '../contract/rights.js';
 import { PUBLIC_ERROR_SYMBOL } from '../ops/publicErrorMark.js';
 import { jsonResponse } from '../ops/response.js';
@@ -34,6 +36,9 @@ export interface AuditRouteItem {
   detail: string | null;
   tenantId: string;
   createdAt: string;
+  rank?: number;
+  excerpt?: string;
+  parts?: FullTextExcerptPart[];
 }
 
 export interface AuditRoutesResponsePayload {
@@ -61,6 +66,12 @@ export interface AuditRoutesOptions {
    * (or `*`) in `scopes` or `grants` may read the audit log.
    */
   service?: string;
+  /**
+   * Optional resolver returning additional actor IDs for a requested `?actor=`
+   * filter value within `tenantId`. The route filters on the requested actor
+   * plus the returned IDs.
+   */
+  actorIds?: (actor: string, tenantId: string) => readonly string[] | Promise<readonly string[]>;
 }
 
 class QueryValidationError extends Error {
@@ -117,7 +128,7 @@ function parseOptionalDate(raw: string | null, field: 'from' | 'to'): string | u
 }
 
 function toAuditRouteItem(record: AuditLogRecord): AuditRouteItem {
-  return {
+  const item: AuditRouteItem = {
     id: record.id,
     actor: record.actor,
     authMethod: record.authMethod,
@@ -129,6 +140,12 @@ function toAuditRouteItem(record: AuditLogRecord): AuditRouteItem {
     tenantId: record.tenantId,
     createdAt: record.createdAt.toISOString(),
   };
+  if (record.rank !== undefined) {
+    item.rank = record.rank;
+    item.excerpt = record.excerpt;
+    item.parts = record.parts;
+  }
+  return item;
 }
 
 /** `GET <basePath>` — lists tenant-scoped audit log entries with keyset cursor pagination. */
@@ -154,6 +171,21 @@ export async function handleListAudit(
     const action = searchParams.get('action')?.trim() || undefined;
     const from = parseOptionalDate(searchParams.get('from'), 'from');
     const to = parseOptionalDate(searchParams.get('to'), 'to');
+    const q = searchParams.get('q')?.trim() || undefined;
+    const search = searchParams.get('search')?.trim() || undefined;
+
+    if (search !== undefined && q !== undefined) {
+      throw new QueryValidationError('search cannot be combined with q', 'invalid_search');
+    }
+    if (search !== undefined && cursor !== undefined) {
+      throw new QueryValidationError('search cannot be combined with cursor', 'invalid_search');
+    }
+
+    let actorFilter: string | readonly string[] | undefined = filterActor;
+    if (filterActor !== undefined && options.actorIds) {
+      const extra = await options.actorIds(filterActor, tenantId);
+      actorFilter = [...new Set([filterActor, ...extra])];
+    }
 
     const result = await listAudit(
       options.client,
@@ -161,11 +193,13 @@ export async function handleListAudit(
         tenantId,
         cursor,
         limit,
+        search,
         filter: {
-          actor: filterActor,
+          actor: actorFilter,
           action,
           from,
           to,
+          q,
         },
       },
       {
@@ -180,7 +214,11 @@ export async function handleListAudit(
     };
     return jsonResponse(payload, 200, NO_STORE_HEADERS);
   } catch (error) {
-    return routeErrorResponse(error, options.onError, 'audit', 'Audit service unavailable');
+    const mapped =
+      error instanceof TextFilterError
+        ? new QueryValidationError(error.message, 'invalid_query')
+        : error;
+    return routeErrorResponse(mapped, options.onError, 'audit', 'Audit service unavailable');
   }
 }
 

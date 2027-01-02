@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createActor,
@@ -7,6 +8,7 @@ import {
 import {
   coreMigrations,
   createDbClient,
+  fullTextMigrations,
   runAdvisoryMigrations,
   writeMutationAudit,
   type DbClient,
@@ -22,8 +24,24 @@ for (const backend of ['sqlite', 'postgres'] as const) {
 
       beforeEach(async () => {
         if (backend === 'postgres') {
-          schema = await createPgTestSchema(getTestDatabaseUrl()!, 'af_audit_routes');
-          client = await schema.createClient({ env: {} });
+          const baseUrl = getTestDatabaseUrl()!;
+          const pool = new pg.Pool({ connectionString: baseUrl, max: 1 });
+          let trgmSchema: string | null = null;
+          try {
+            await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm').catch(() => {});
+            const res = await pool.query<{ nspname: string }>(
+              `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'`,
+            );
+            trgmSchema = res.rows[0]?.nspname ?? null;
+          } finally {
+            await pool.end();
+          }
+          schema = await createPgTestSchema(baseUrl, 'af_audit_routes');
+          const url = new URL(schema.databaseUrl);
+          if (trgmSchema) {
+            url.searchParams.set('options', `-csearch_path=${schema.schemaName},${trgmSchema}`);
+          }
+          client = await createDbClient({ assertHa: false, backend: 'postgres', databaseUrl: url.toString(), env: {} });
         } else {
           client = await createDbClient({ backend, sqlitePath: ':memory:', env: {} });
         }
@@ -39,6 +57,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         actor?: Actor | null;
         canRead?: boolean | ((actor: Actor) => boolean | Promise<boolean>);
         onError?: (error: unknown, context: { step: 'audit' }) => void;
+        actorIds?: (actor: string, tenantId: string) => readonly string[] | Promise<readonly string[]>;
       } = {}) {
         let currentActor: Actor | null = options.actor ?? null;
         const router = createAuditRoutes({
@@ -46,6 +65,7 @@ for (const backend of ['sqlite', 'postgres'] as const) {
           authenticate: () => currentActor,
           canRead: options.canRead,
           onError: options.onError,
+          actorIds: options.actorIds,
         });
         return {
           router,
@@ -222,6 +242,83 @@ for (const backend of ['sqlite', 'postgres'] as const) {
         for (const scope of ['svc:admin', '*']) {
           expect((await noServiceRouter(req(scope))).status).toBe(403);
         }
+      });
+
+      it('supports ?q= text filter and returns 400 on invalid q', async () => {
+        await writeMutationAudit(client, { actor: 'alice', action: 'key.create', summary: 'Alpha key', tenantId: 'acme' });
+        await writeMutationAudit(client, { actor: 'bob', action: 'user.login', summary: 'Beta login', tenantId: 'acme' });
+        await writeMutationAudit(client, { actor: 'alice', action: 'key.create', summary: 'Alpha key', tenantId: 'other' });
+
+        const { router } = setup({
+          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
+          canRead: true,
+        });
+
+        const res = await router(new Request('http://localhost/api/audit?q=alpha'));
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { items: Array<{ actor: string; tenantId: string }>; nextCursor: string | null };
+        expect(body.items).toHaveLength(1);
+        expect(body.items[0]).toMatchObject({ actor: 'alice', tenantId: 'acme' });
+        expect(body.nextCursor).toBeNull();
+
+        const tooLong = 'a'.repeat(257);
+        expect((await router(new Request(`http://localhost/api/audit?q=${tooLong}`))).status).toBe(400);
+      });
+
+      it('supports ?search= ranked full-text search and returns 400 with q or cursor', async () => {
+        const fts = fullTextMigrations({
+          table: 'audit_logs',
+          idColumn: 'id',
+          columns: ['action', 'actor', 'resource_type', 'resource_id', 'summary'],
+        });
+        await runAdvisoryMigrations(client, { migrations: [...coreMigrations, ...fts] });
+
+        await writeMutationAudit(client, { actor: 'alice', action: 'deploy.run', summary: 'Deployment started', tenantId: 'acme' });
+        await writeMutationAudit(client, { actor: 'alice', action: 'deploy.run', summary: 'Deployment started', tenantId: 'other' });
+
+        const { router } = setup({
+          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
+          canRead: true,
+        });
+
+        const res = await router(new Request('http://localhost/api/audit?search=deployment'));
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          items: Array<{ tenantId: string; rank?: number; excerpt?: string; parts?: Array<{ text: string; match: boolean }> }>;
+          nextCursor: string | null;
+        };
+        expect(body.nextCursor).toBeNull();
+        expect(body.items).toHaveLength(1);
+        expect(body.items[0]!.tenantId).toBe('acme');
+        expect(typeof body.items[0]!.rank).toBe('number');
+        expect(typeof body.items[0]!.excerpt).toBe('string');
+        expect(Array.isArray(body.items[0]!.parts)).toBe(true);
+
+        expect((await router(new Request('http://localhost/api/audit?search=deployment&q=deploy'))).status).toBe(400);
+        expect((await router(new Request('http://localhost/api/audit?search=deployment&cursor=abc'))).status).toBe(400);
+      });
+
+      it('expands ?actor= via actorIds option while keeping tenant isolation', async () => {
+        await writeMutationAudit(client, { actor: 'alice-oidc', action: 'a1', tenantId: 'acme' });
+        await writeMutationAudit(client, { actor: 'alice-key', action: 'a2', tenantId: 'acme' });
+        await writeMutationAudit(client, { actor: 'bob', action: 'a3', tenantId: 'acme' });
+        await writeMutationAudit(client, { actor: 'alice-key', action: 'a4', tenantId: 'other' });
+
+        const { router } = setup({
+          actor: createActor({ subject: 'admin-1', tenantId: 'acme', roles: ['admin'] }),
+          canRead: true,
+          actorIds: async (actor, tenantId) => {
+            expect(tenantId).toBe('acme');
+            return actor === 'alice-oidc' ? ['alice-key'] : [];
+          },
+        });
+
+        const res = await router(new Request('http://localhost/api/audit?actor=alice-oidc'));
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { items: Array<{ actor: string; tenantId: string }> };
+        expect(body.items).toHaveLength(2);
+        expect(new Set(body.items.map((i) => i.actor))).toEqual(new Set(['alice-oidc', 'alice-key']));
+        expect(new Set(body.items.map((i) => i.tenantId))).toEqual(new Set(['acme']));
       });
     },
   );
