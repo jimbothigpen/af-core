@@ -194,6 +194,84 @@ describe('hand-written MCP call', () => {
   });
 });
 
+describe('MCP call through a wrapper over core\'s client', () => {
+  const rule = 'hand-written JSON-RPC calls to MCP servers';
+  const coreImport = "import { createMcpClient } from '@agent-fabric/core/mcp';";
+  const call = "export const list = (target: string) => callUpstream(target, 'tools/list', {});";
+  const wrapper = (...body: string[]) => [
+    'async function callUpstream(target: string, method: string, params: any) {',
+    ...body,
+    '}',
+  ].join('\n');
+  const sendWithCore = [
+    'function sendWithCore(client: any, method: string, params: any) {',
+    "  switch (method) { case 'tools/list': return client.listTools(params); default: return client.callTool(params); }",
+    '}',
+  ].join('\n');
+  const sends = wrapper(
+    '  const client = createMcpClient({ url: target });',
+    '  return await limits.run(1, () => sendWithCore(client, method, params));',
+  );
+
+  it('is not an own sender', () => {
+    expect(found(rule, {
+      'src/upstream.ts': [
+        coreImport,
+        sendWithCore,
+        'async function callUpstream(target: string, credential: string, method: string, params: any) {',
+        '  const client = createMcpClient({ url: target, token: credential });',
+        '  return await limits.run(1, () => sendWithCore(client, method, params));',
+        '}',
+        "export const list = (target: string, credential: string) => callUpstream(target, credential, 'tools/list', {});",
+      ].join('\n'),
+    })).toEqual([]);
+  });
+
+  it('is still an own sender without core\'s client in the same file', () => {
+    expect(found(rule, {
+      'src/fetch.ts': [
+        wrapper("  return fetch(target, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });"),
+        call,
+      ].join('\n'),
+      'src/body.ts': [wrapper("  return transport.send({ jsonrpc: '2.0', id: 1, method, params });"), call].join('\n'),
+      'src/local.ts': [
+        'function createMcpClient(options: any): any { return options; }',
+        sendWithCore,
+        sends,
+        call,
+      ].join('\n'),
+      'src/imported.ts': ["import { callUpstream } from './upstream.js';", call].join('\n'),
+    })).toEqual(['src/body.ts', 'src/fetch.ts', 'src/imported.ts', 'src/local.ts']);
+  });
+
+  it('is still an own sender when the wrapper also sends by itself', () => {
+    const client = '  const client = createMcpClient({ url: target });';
+    const file = (...lines: string[]) => [coreImport, ...lines, call].join('\n');
+    expect(found(rule, {
+      'src/fetch.ts': file(wrapper(client, '  await fetch(target);', '  return client.listTools(params);')),
+      'src/global.ts': file(wrapper(client, '  const send = globalThis.fetch;', '  return send(target);')),
+      'src/request.ts': file(wrapper(client, '  return http.request(target);')),
+      'src/post.ts': file(wrapper(client, '  return axios.post(target, params);')),
+      'src/method.ts': file(wrapper(client, '  return transport.send({ method, params });')),
+      'src/body.ts': file(wrapper(client, '  const payload = encode(method, params);', '  return transport.send({ body: payload });')),
+      'src/raw.ts': file(wrapper(client, '  return child.stdin.write(`{"jsonrpc":"2.0","method":"${method}"}`);')),
+      'src/helper.ts': file(
+        'const direct = (url: string) => fetch(url);',
+        'function sendOwn(url: string) { return direct(url); }',
+        wrapper(client, '  return limits.run(1, () => sendOwn(target));'),
+      ),
+      'src/shadowed.ts': file(
+        'async function callUpstream(target: string, method: string, params: any, createMcpClient: any) {',
+        '  return createMcpClient({ url: target }).listTools(params);',
+        '}',
+      ),
+    })).toEqual([
+      'src/body.ts', 'src/fetch.ts', 'src/global.ts', 'src/helper.ts', 'src/method.ts',
+      'src/post.ts', 'src/raw.ts', 'src/request.ts', 'src/shadowed.ts',
+    ]);
+  });
+});
+
 describe('GIN index', () => {
   const rule = 'hand-written tsvector columns and GIN indexes';
   const migration = (...statements: string[]) =>
