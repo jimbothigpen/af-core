@@ -377,6 +377,12 @@ function holderName(node: ts.Node): string {
   return '';
 }
 
+function functionLikeName(node: ts.Node): string {
+  const t = getTs();
+  if (!t.isFunctionLike(node)) return '';
+  return node.name?.getText() ?? (t.isArrowFunction(node) || t.isFunctionExpression(node) ? holderName(node) : '');
+}
+
 /**
  * Name and text of the named function around a node, so that a callback such as
  * in `useEffect` belongs to it; without a named one, of the outermost function.
@@ -1251,7 +1257,14 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     const callLines = nodes((node) => /(?:^|\.)createHmac$/.test(callee(node) ?? ''))(scan);
     return [...new Set([...importLines, ...callLines])].sort((a, b) => a - b);
   },
-  'new Redis(process.env.REDIS_URL)': calls(/^(?:Redis|IORedis)$/),
+  'new Redis(process.env.REDIS_URL)': (scan) => {
+    const clusterOrNew = calls(/^(?:Redis|IORedis)(?:\.Cluster)?$/)(scan);
+    const v4Named = packages(['redis'], 'createClient')(scan);
+    const v4Default = scan.imports.some((item) => item.module === 'redis')
+      ? calls(/\.createClient$/)(scan)
+      : [];
+    return [...new Set([...clusterOrNew, ...v4Named, ...v4Default])].sort((a, b) => a - b);
+  },
   'redis.get / redis.setex wrappers': calls(/^redis\.(?:get|setex)$/i),
   'SET key val NX PX Lua unlock scripts': strings(/redis\.call\(\s*['"]del['"]/i),
   'custom Redis INCR/EXPIRE': calls(/^redis\.incr$/i),
@@ -1355,16 +1368,37 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /try\s*\{/.test(node.statement.getText()) &&
     /(?:complete|generate|chat|invoke|callModel|fetch)/i.test(node.statement.getText())),
   'custom embedding batch loops': httpCalls(/\/embeddings\b/),
-  'custom role fallback runners': nodes((node) =>
-    getTs().isFunctionDeclaration(node) &&
-    /^(?:runRole|resolveRoleSlot|fallbackRunner)$/i.test(node.name?.text ?? '')),
-  'custom gateway endpoint resolvers': nodes((node) =>
-    getTs().isFunctionDeclaration(node) &&
-    /^(?:resolveGatewayEndpoint|buildEndpointResolver)$/i.test(node.name?.text ?? '')),
-  'custom regex PII redactors': nodes((node) =>
-    /(?:pii|redact|scrub)/i.test(surroundingFunction(node)) &&
-    /\.replace\s*\(/.test(node.getText()) &&
-    /\[(?:EMAIL|SSN|PHONE|REDACTED)/.test(node.getText())),
+  'custom role fallback runners': nodes((node) => {
+    const name = functionLikeName(node);
+    if (!name) return false;
+    if (/^(?:runRole|resolveRoleSlot|fallbackRunner)$/i.test(name)) return true;
+    if (!/(?:role|slot)/i.test(name) || !/(?:run|runner|fallback|execute|invoke|call)/i.test(name)) return false;
+    const body = node.getText();
+    return /(?:try\s*\{|for\s*\(|\.catch\s*\(|retry|circuit|cooldown)/i.test(body) &&
+      /(?:model|provider|target|endpoint|circuit|cooldown|llm|chat|complete|generate|slot)/i.test(body);
+  }),
+  'custom gateway endpoint resolvers': nodes((node) => {
+    const t = getTs();
+    const name = functionLikeName(node);
+    if (!name) return false;
+    if (/^(?:resolveGatewayEndpoint|buildEndpointResolver)$/i.test(name)) return true;
+    const className = t.isMethodDeclaration(node) && t.isClassDeclaration(node.parent) ? (node.parent.name?.text ?? '') : '';
+    const qualified = `${className} ${name}`;
+    if (!/(?:gateway|endpoint)/i.test(qualified) || !/(?:resolve|resolver|build|pick|select|get|lookup)/i.test(name)) return false;
+    const body = node.getText();
+    const hasGatewayContext = /gateway/i.test(qualified) || /(?:gateway|model|provider|role|slot|llm|openai|anthropic)/i.test(body);
+    const hasUrlWork = /(?:https?:\/\/|url|endpoint|baseUrl|BASE_URL|gateway|host|port)/i.test(body);
+    return hasGatewayContext && hasUrlWork;
+  }),
+  'custom regex PII redactors': nodes((node) => {
+    const t = getTs();
+    if (!t.isCallExpression(node) || !/\.replace(?:All)?$/.test(callee(node) ?? '')) return false;
+    if (!/(?:pii|redact|scrub)/i.test(surroundingFunction(node))) return false;
+    const replacement = node.arguments[1];
+    if (!replacement) return false;
+    const text = literalText(replacement) ?? replacement.getText();
+    return /\[[A-Z][A-Z0-9_-]{1,24}\]|<[A-Z][A-Z0-9_-]{1,24}>|\*{3,}|\bredacted\b/i.test(text);
+  }),
   'custom run-folder JSON schemas': strings(/\b(?:brief|proxy|token)\.json\b/i),
   'custom app navigation sidebars': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
