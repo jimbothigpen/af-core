@@ -644,3 +644,30 @@ describe('custom bootstrap config file readers and writers', () => {
     })).toEqual(['src/boot.ts', 'src/save.ts']);
   });
 });
+
+describe('saved settings in a file or on a volume', () => {
+  const rule = 'saved settings in a file or on a volume';
+  const core = 'import path from "node:path"; import { loadBootstrapConfig, resolveBootstrapPath } from "@agent-fabric/core/config";';
+  const legacy = "path.join(process.env.DATA_DIR || process.cwd(), 'data', 'bootstrap.json')";
+
+  it('is not a legacy bootstrap path that core resolveBootstrapPath or loadBootstrapConfig receives', () => {
+    expect(found(rule, {
+      'src/resolve.ts': `${core} export function getBootstrapConfigPath(): string { return resolveBootstrapPath({ path: ${legacy} }); }`,
+      'src/load.ts': `${core} export function load() { return loadBootstrapConfig({ path: ${legacy} }); }`,
+      'src/const.ts': `${core} const LEGACY = ${legacy}; export const file = () => resolveBootstrapPath({ path: LEGACY });`,
+      'src/options.ts': `${core} const name = 'settings.json'; const options = { path: path.join('data', name) }; export const load = () => loadBootstrapConfig(options);`,
+      'src/alias.ts': 'import { resolveBootstrapPath as resolve } from "@agent-fabric/core/config"; export const file = () => resolve({ path: "data/bootstrap.json" });',
+      'src/namespace.ts': 'import * as config from "@agent-fabric/core/config"; export const file = () => config.resolveBootstrapPath({ path: `data/bootstrap.json` });',
+    })).toEqual([]);
+  });
+
+  it('is a saved-settings file that no core function receives', () => {
+    expect(found(rule, {
+      'src/read.ts': `${core} import fs from "node:fs"; export const read = () => fs.readFileSync('data/bootstrap.json', 'utf8');`,
+      'src/write.ts': `${core} import fs from "node:fs"; export const save = (data: string) => fs.writeFileSync('data/settings.json', data);`,
+      'src/held.ts': `${core} export const FILE = 'data/bootstrap.json';`,
+      'src/other.ts': `${core} const FILE = 'data/settings.json'; export const file = (FILE: string) => resolveBootstrapPath({ path: FILE });`,
+      'src/own.ts': 'import { resolveBootstrapPath } from "./own.js"; export const file = () => resolveBootstrapPath({ path: "data/bootstrap.json" });',
+    })).toEqual(['src/held.ts', 'src/other.ts', 'src/own.ts', 'src/read.ts', 'src/write.ts']);
+  });
+});
