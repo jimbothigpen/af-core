@@ -99,7 +99,9 @@ describe('renderOAuthConsentPage', () => {
     for (const element of doc.querySelectorAll('*')) {
       expect([...element.attributes].filter((a) => a.name.startsWith('on'))).toEqual([]);
     }
-    expect(html).not.toContain('<script');
+    // The supplied CSS stays raw text inside <style> and cannot close it.
+    expect(html.match(/<\/style/g)).toHaveLength(1);
+    expect(html.replace(/<style>[\s\S]*?<\/style>/, '')).not.toContain('<script');
     expect(doc.title).toBe(evil);
     expect(doc.querySelector('form')!.getAttribute('action')).toBe(evil);
     expect(posted(doc)).toEqual([[evil, evil], [evil, evil], ['scope', evil]]);

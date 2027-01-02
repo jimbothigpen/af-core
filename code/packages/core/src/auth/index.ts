@@ -431,3 +431,9 @@ export type { PublicUrlRequestInput, ResolvePublicUrlOptions } from './publicUrl
 export { createCatchAllRoute, type CatchAllRoute } from './routeSupport.js';
 export { createOidcTestHandler } from './oidcTestHandler.js';
 export type { OidcTestHandlerOptions } from './oidcTestHandler.js';
+export { renderOAuthConsentPage } from './consentPage.js';
+export type {
+  OAuthConsentPageOptions,
+  OAuthConsentPageScope,
+  OAuthConsentPageTarget,
+} from './consentPage.js';
