@@ -2317,11 +2317,31 @@ const serviceAgentsLines = (scan: Scan): number[] => scan.imports
   .filter((item) => item.module === '@agent-fabric/core/agent' && item.name === 'createServiceAgents')
   .map((item) => item.line);
 
+/** True when code of the service, outside tests and scripts, takes core's `defineModelRoles`. */
+const definesModelRoles = ({ byFile }: Bindings): boolean => [...byFile.values()].some(({ source, imports }) =>
+  !TEST_PATH_RE.test(source.file) && !SCRIPT_PATH_RE.test(source.file) &&
+  imports.some((item) => item.name === 'defineModelRoles' && FABRIC_MODULE_RE.test(item.module)));
+
+/**
+ * Lines that call `resolveRole` in a service with core's model roles. The roles
+ * are often defined in one place and resolved in another, so the two are matched
+ * across the service, not by following the value.
+ */
+function modelRoleLines({ source }: Scan, bindings: Bindings): number[] {
+  const t = getTs();
+  const lines: number[] = [];
+  walkNodes(source.ast, (node) => {
+    if (t.isCallExpression(node) && t.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'resolveRole') lines.push(lineOf(node));
+  });
+  return lines.length > 0 && definesModelRoles(bindings) ? lines : [];
+}
+
 /** Entries that a configuration of core also uses, beside an import of one of their names. */
 const CONFIGURED_USE: Readonly<Record<string, (scan: Scan, bindings: Bindings) => number[]>> = {
   'webhook-delivery': mcpWebhookLines,
-  // Core's agents call the model of their role through `createFallbackLLM`.
-  'ai-fallback': serviceAgentsLines,
+  // Core's agents, and `resolveRole` of core's model roles, call a role's model through `createFallbackLLM`.
+  'ai-fallback': (scan, bindings) => [...serviceAgentsLines(scan), ...modelRoleLines(scan, bindings)],
   // Core's agents rank their knowledge entries with `createReranker` when the `reranker` role has a model.
   reranking: serviceAgentsLines,
 };
