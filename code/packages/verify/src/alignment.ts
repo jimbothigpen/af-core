@@ -400,6 +400,27 @@ function surroundingFunction(node: ts.Node): string {
   return found;
 }
 
+/**
+ * A function around the node, the nearest or an outer one, runs git: it calls
+ * `git` or `runGit`, or `exec`, `execFile` or `spawn` with the command `'git'`.
+ * A file written there is for git. Names and comments do not count.
+ */
+function inFunctionThatRunsGit(node: ts.Node): boolean {
+  const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (!t.isFunctionLike(current)) continue;
+    let runs = false;
+    walkNodes(current, (child) => {
+      if (!t.isCallExpression(child)) return;
+      const name = callee(child) ?? '';
+      runs ||= /(?:^|\.)(?:git|runGit)$/.test(name) ||
+        (/(?:^|\.)(?:exec|execFile|spawn)$/.test(name) && literalText(child.arguments[0]) === 'git');
+    });
+    if (runs) return true;
+  }
+  return false;
+}
+
 const jsxAttr = (attributes: ts.JsxAttributes, name: string): ts.JsxAttribute | undefined => {
   const t = getTs();
   return attributes.properties.find(
@@ -1775,7 +1796,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'ipaddr.js SSRF checks': packages(['ipaddr.js']),
   'fs/promises file upload stores': nodes((node) =>
     /(?:upload|blob|file)/i.test(surroundingFunction(node)) &&
-    /(?:^|\.)writeFile$/.test(callee(node) ?? '')),
+    /(?:^|\.)writeFile$/.test(callee(node) ?? '') &&
+    !inFunctionThatRunsGit(node)),
   'custom scope checks': nodes(isCustomScopeCheck),
   'JSON.stringify truncation': nodes((node) =>
     getTs().isCallExpression(node) &&
