@@ -661,6 +661,18 @@ function ownChallengeHeaders({ source }: Scan): number[] {
 const MODELS_PATH_RE = /\/v1\/models\b/;
 const DONE_RE = /^(?:data: )?\[DONE\]$/;
 
+/** A value in a map of route paths: three or more properties, all literal paths. A request names its URL `url`, `path` and so on. */
+function inRouteMap(node: ts.Node): boolean {
+  const t = getTs();
+  const parent = node.parent;
+  if (!t.isPropertyAssignment(parent) || parent.initializer !== node || !literalText(node)?.startsWith('/api/')) return false;
+  const name = t.isIdentifier(parent.name) || t.isStringLiteral(parent.name) ? parent.name.text : undefined;
+  if (name === undefined || /^(?:url|path|endpoint|uri|baseURL)$/i.test(name)) return false;
+  const { properties } = parent.parent;
+  return properties.length >= 3 &&
+    properties.every((item) => t.isPropertyAssignment(item) && (literalText(item.initializer)?.startsWith('/') ?? false));
+}
+
 /** The path names a route that the service serves itself: an OpenAPI declaration or a handler registration. */
 function declaresRoute(node: ts.Node): boolean {
   const t = getTs();
@@ -1812,7 +1824,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom OTLP fetch exporters': httpCalls(/\/v1\/traces\b/),
   'custom OpenBao HTTP clients': headerContext(/^x-vault-token$/i),
   'new OpenAI()': calls(/^OpenAI$/),
-  'custom /v1/models discovery': nodes((node) => MODELS_PATH_RE.test(stringText(node) ?? '') && !declaresRoute(node)),
+  'custom /v1/models discovery': nodes((node) => MODELS_PATH_RE.test(stringText(node) ?? '') && !declaresRoute(node) && !inRouteMap(node)),
   'manual SSE [DONE] checks': readsDone,
   'custom /rerank fetch wrappers': httpCalls(/\/rerank\b/),
   'custom cosine similarity functions': nodes((node) => {
