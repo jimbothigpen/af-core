@@ -423,10 +423,15 @@ function surroundingFunctionNode(node: ts.Node): ts.SignatureDeclaration | undef
 /**
  * A function around the node, the nearest or an outer one, runs git: it calls
  * `git` or `runGit`, or `exec`, `execFile` or `spawn` with the command `'git'`.
- * A file written there is for git. Names and comments do not count.
+ * A file written there is for git. Names and comments do not make a function run
+ * git. A function named for an upload or a blob, anywhere around the node, ends
+ * the exemption.
  */
 function inFunctionThatRunsGit(node: ts.Node): boolean {
   const t = getTs();
+  for (let current = node.parent; current; current = current.parent) {
+    if (t.isFunctionLike(current) && /upload|blob/i.test(functionName(current))) return false;
+  }
   for (let current = node.parent; current; current = current.parent) {
     if (!t.isFunctionLike(current)) continue;
     let runs = false;
@@ -646,8 +651,8 @@ function hidesImport(name: string, at: ts.Node): boolean {
 }
 
 /**
- * The component's own JSX renders `ActivityList` imported from `@agent-fabric/core/ui`.
- * JSX of another component declared inside it does not count.
+ * The component's own JSX renders `ActivityList` imported from `@agent-fabric/core/ui`
+ * and no list or table element of its own (`ul`, `ol`, `li`, `table`). JSX of another component declared inside it does not count.
  */
 function rendersCoreActivityList(component: ts.Node): boolean {
   const t = getTs();
@@ -667,13 +672,19 @@ function rendersCoreActivityList(component: ts.Node): boolean {
     (t.isFunctionDeclaration(node) ||
       (t.isVariableDeclaration(node) && node.initializer !== undefined && t.isFunctionLike(node.initializer))) &&
     /^[A-Z]/.test(node.name?.getText() ?? '');
-  const renders = (node: ts.Node): boolean => {
-    if (node !== component && isOtherComponent(node)) return false;
-    if ((t.isJsxOpeningElement(node) || t.isJsxSelfClosingElement(node)) && tags.has(node.tagName.getText()) &&
-      !hidesImport(node.tagName.getText().split('.')[0]!, node)) return true;
-    return node.forEachChild((child) => renders(child) || undefined) ?? false;
+  let rendersCore = false;
+  let rendersOwn = false;
+  const visit = (node: ts.Node): void => {
+    if (node !== component && isOtherComponent(node)) return;
+    if (t.isJsxOpeningElement(node) || t.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText();
+      rendersOwn ||= /^(?:ul|ol|li|table)$/.test(tag);
+      rendersCore ||= tags.has(tag) && !hidesImport(tag.split('.')[0]!, node);
+    }
+    node.forEachChild(visit);
   };
-  return renders(component);
+  visit(component);
+  return rendersCore && !rendersOwn;
 }
 
 // ── WWW-Authenticate ───────────────────────────────────────────────────────
@@ -754,7 +765,31 @@ function ownChallengeHeaders({ source }: Scan): number[] {
 const MODELS_PATH_RE = /\/v1\/models\b/;
 const DONE_RE = /^(?:data: )?\[DONE\]$/;
 
-/** A value in a map of route paths: three or more properties, all literal paths. A request names its URL `url`, `path` and so on. */
+/** The file reads the `const` that holds `map`, as `x.y` or `x[k]`, in an argument of `fetch`, `new URL` or `new Request`. */
+function requestsFrom(map: ts.ObjectLiteralExpression): boolean {
+  const t = getTs();
+  let value: ts.Expression = map;
+  while ((t.isParenthesizedExpression(value.parent) || t.isAsExpression(value.parent) ||
+    t.isSatisfiesExpression(value.parent)) && value.parent.expression === value) value = value.parent;
+  const declaration = value.parent;
+  if (!t.isVariableDeclaration(declaration) || !t.isIdentifier(declaration.name)) return false;
+  const name = declaration.name.text;
+  let requests = false;
+  walkNodes(map.getSourceFile(), (node) => {
+    if (!t.isCallExpression(node) && !t.isNewExpression(node)) return;
+    const target = callee(node) ?? '';
+    if (!(t.isNewExpression(node) ? /^(?:URL|Request)$/ : /^(?:(?:window|globalThis|self)\.)?fetch$/).test(target)) return;
+    for (const argument of node.arguments ?? []) {
+      walkNodes(argument, (child) => {
+        requests ||= (t.isPropertyAccessExpression(child) || t.isElementAccessExpression(child)) &&
+          t.isIdentifier(child.expression) && child.expression.text === name && constValue(child.expression) === value;
+      });
+    }
+  });
+  return requests;
+}
+
+/** A value in a map of route paths: three or more properties, all literal paths, that the file does not request from. A request names its URL `url`, `path` and so on. */
 function inRouteMap(node: ts.Node): boolean {
   const t = getTs();
   const parent = node.parent;
@@ -763,7 +798,8 @@ function inRouteMap(node: ts.Node): boolean {
   if (name === undefined || /^(?:url|path|endpoint|uri|baseURL)$/i.test(name)) return false;
   const { properties } = parent.parent;
   return properties.length >= 3 &&
-    properties.every((item) => t.isPropertyAssignment(item) && (literalText(item.initializer)?.startsWith('/') ?? false));
+    properties.every((item) => t.isPropertyAssignment(item) && (literalText(item.initializer)?.startsWith('/') ?? false)) &&
+    !requestsFrom(parent.parent);
 }
 
 /** The path names a route that the service serves itself: an OpenAPI declaration or a handler registration. */
