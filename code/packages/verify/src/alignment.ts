@@ -389,13 +389,23 @@ function functionLikeName(node: ts.Node): string {
  * in `useEffect` belongs to it; without a named one, of the outermost function.
  */
 function surroundingFunction(node: ts.Node): string {
+  const found = surroundingFunctionNode(node);
+  return found ? `${functionName(found)} ${found.getText()}` : '';
+}
+
+function functionName(node: ts.SignatureDeclaration): string {
   const t = getTs();
-  let found = '';
+  return node.name?.getText() ?? (t.isArrowFunction(node) || t.isFunctionExpression(node) ? holderName(node) : '');
+}
+
+/** The nearest named function around the node, else the outermost one. */
+function surroundingFunctionNode(node: ts.Node): ts.SignatureDeclaration | undefined {
+  const t = getTs();
+  let found: ts.SignatureDeclaration | undefined;
   for (let current = node.parent; current; current = current.parent) {
     if (!t.isFunctionLike(current)) continue;
-    const name = current.name?.getText() ?? (t.isArrowFunction(current) || t.isFunctionExpression(current) ? holderName(current) : '');
-    found = `${name} ${current.getText()}`;
-    if (name) break;
+    found = current;
+    if (functionName(current)) break;
   }
   return found;
 }
@@ -1015,8 +1025,31 @@ function redactsText(regex: ts.Node): boolean {
 
 const SEARCH_KEY = String.raw`['"]?(?:q|query|search|filters?|term|keyword|sort)['"]?`;
 const SEARCH_KEY_RE = new RegExp(String.raw`\.(?:set|append|delete|get)\(\s*(?=['"])${SEARCH_KEY}\s*[,)]|URLSearchParams\(\s*\{[^}]*?(?<=[{,]\s*)${SEARCH_KEY}\s*[:,}]`);
+const SEARCH_KEY_NAME_RE = new RegExp(`^${SEARCH_KEY}$`);
 const CURRENT_PARAMS_RE = /URLSearchParams\([^)]*(?:searchParams|location\.search)/i;
 const WRITES_URL_RE = /\b(?:router|history)\??\.(?:push|replace|pushState|replaceState)\s*\(|\b(?:setSearchParams|navigate)\s*\(|location\.search\s*=(?!=)/;
+
+/**
+ * The function changes URL parameters, and each changed key is a string literal
+ * that is not a search key: `delete('page')`, not `set(k, v)`.
+ */
+function changesOnlyFixedParams(scope: ts.Node): boolean {
+  const t = getTs();
+  const isParams = (node: ts.Node): boolean => t.isNewExpression(node) && callee(node) === 'URLSearchParams';
+  const names = new Set<string>();
+  walkNodes(scope, (node) => {
+    if (t.isVariableDeclaration(node) && node.initializer && isParams(node.initializer)) names.add(node.name.getText());
+    if (t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.EqualsToken && isParams(node.right)) names.add(node.left.getText());
+  });
+  const keys: (ts.Expression | undefined)[] = [];
+  walkNodes(scope, (node) => {
+    if (!t.isCallExpression(node) || !t.isPropertyAccessExpression(node.expression)) return;
+    const { expression: target, name } = node.expression;
+    if (!/^(?:set|append|delete)$/.test(name.text)) return;
+    if (names.has(target.getText()) || isParams(target) || /(?:^|\.)searchParams$/.test(target.getText())) keys.push(node.arguments[0]);
+  });
+  return keys.length > 0 && keys.every((key) => key !== undefined && t.isStringLiteralLike(key) && !SEARCH_KEY_NAME_RE.test(key.text));
+}
 
 /** Code that claims or runs stored tasks, as opposed to a timer or a poll. */
 const TASK_WORK_RES: readonly RegExp[] = [
@@ -1875,7 +1908,8 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'ad-hoc URLSearchParams search state': nodes((node) => {
     if (!/\.[jt]sx$/.test(node.getSourceFile().fileName) || !getTs().isNewExpression(node) || callee(node) !== 'URLSearchParams') return false;
     const around = surroundingFunction(node);
-    return WRITES_URL_RE.test(around) && (SEARCH_KEY_RE.test(around) || CURRENT_PARAMS_RE.test(around));
+    if (!WRITES_URL_RE.test(around)) return false;
+    return SEARCH_KEY_RE.test(around) || (CURRENT_PARAMS_RE.test(around) && !changesOnlyFixedParams(surroundingFunctionNode(node)!));
   }),
   'custom activity feeds': nodes((node) =>
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
