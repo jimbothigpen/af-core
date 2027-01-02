@@ -10,6 +10,7 @@
 - **Non-breaking** (`@agent-fabric/core`): `renderOAuthConsentPage` (`@agent-fabric/core/auth`) renders the OAuth consent page as a form that works without client JavaScript.
 - **Non-breaking** (`@agent-fabric/core`): `McpServerRegistry.tenantIds()` lists the tenants with saved MCP servers, for background work only; a hand-written registry object must add it.
 - **Non-breaking** (`@agent-fabric/core`): `temporaryDb('sqlite')` (`@agent-fabric/core/testing`) takes `file: true` for a real temporary SQLite file and, with it, `dataDir: true` to place that file in a temporary data directory.
+- **Non-breaking** (`@agent-fabric/core`): `listenFakeOidcProvider` (`@agent-fabric/core/testing`) serves the fake OIDC provider on a real local socket, with a `handle` hook for redirects and other routes and a record of requests.
 
 ### Changed
 
@@ -19,10 +20,10 @@
 
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a bootstrap or settings file name that a service passes to core's `loadBootstrapConfig` or `resolveBootstrapPath` as own saved settings.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports `api_keys` SQL in a migration file as an own key table; table builder calls still count.
-- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a file written by a function that runs `git` as an own file upload store.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a file written by a function that runs `git` as an own file upload store, unless such a function is itself named for an upload or a blob.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports URL parameter changes that only set or delete fixed, non-search keys as own search state.
-- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a component that renders core's `ActivityList` as an own activity feed.
-- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a `/v1/models` path in a map of three or more literal `/api/` routes as own model discovery.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a component that renders core's `ActivityList`, and no list or table element of its own, as an own activity feed.
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a `/v1/models` path in a map of three or more literal `/api/` routes that the file does not request from as own model discovery.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports `brief.json`, `proxy.json` or `token.json` in `summary`, `description` or `returns` prose as an own run-folder schema.
 - **Non-breaking** (`@agent-fabric/verify`): `--checks db` treats the SQLite FTS5 tables of core's `fullTextMigrations` as core tables, with no finding or hint.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` no longer reports a same-file wrapper over core's `createMcpClient` that is passed `tools/list` or `tools/call` as an own MCP sender, unless the wrapper builds the request itself.
