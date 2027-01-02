@@ -1,15 +1,18 @@
-import { getTableConfig as pgConfig } from 'drizzle-orm/pg-core';
-import { getTableConfig as sqliteConfig } from 'drizzle-orm/sqlite-core';
+import { getTableConfig as pgConfig, text as pgText } from 'drizzle-orm/pg-core';
+import { getTableConfig as sqliteConfig, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { col, createDbClient, defineTable } from '../../src/db/index.js';
 import {
   defined,
   definedKeys,
+  handPerPg,
+  handPerSqlite,
   handPg,
   handPgKeys,
   handSqlite,
   handSqliteKeys,
+  perDefined,
   type NoteId,
 } from './defineTableFixture.js';
 
@@ -20,11 +23,17 @@ type Expect<T extends true> = T;
 
 type Pg = typeof defined.pg;
 type Lite = typeof defined.sqlite;
+type PerPg = typeof perDefined.pg;
+type PerLite = typeof perDefined.sqlite;
 export type Checks = [
   Expect<Equal<Pg['$inferSelect'], typeof handPg.$inferSelect>>,
   Expect<Equal<Pg['$inferInsert'], typeof handPg.$inferInsert>>,
   Expect<Equal<Lite['$inferSelect'], typeof handSqlite.$inferSelect>>,
   Expect<Equal<Lite['$inferInsert'], typeof handSqlite.$inferInsert>>,
+  Expect<Equal<PerPg['$inferSelect'], typeof handPerPg.$inferSelect>>,
+  Expect<Equal<PerPg['$inferInsert'], typeof handPerPg.$inferInsert>>,
+  Expect<Equal<PerLite['$inferSelect'], typeof handPerSqlite.$inferSelect>>,
+  Expect<Equal<PerLite['$inferInsert'], typeof handPerSqlite.$inferInsert>>,
   Expect<Equal<(typeof definedKeys.integer.pg)['$inferInsert'], typeof handPgKeys.integer.$inferInsert>>,
   Expect<Equal<(typeof definedKeys.boolean.pg)['$inferInsert'], typeof handPgKeys.boolean.$inferInsert>>,
   Expect<Equal<(typeof definedKeys.timestamp.pg)['$inferInsert'], typeof handPgKeys.timestamp.$inferInsert>>,
@@ -37,6 +46,12 @@ export type Checks = [
   Expect<Equal<Pg['$inferSelect']['rank'], string>>,
   // @ts-expect-error and rejects `any`
   Expect<Equal<Pg['$inferSelect']['rank'], any>>,
+  // @ts-expect-error per column rejects `any`
+  Expect<Equal<PerPg['$inferSelect']['tsv'], any>>,
+  // @ts-expect-error per column preserves dialect-specific row types
+  Expect<Equal<PerLite['$inferSelect']['isoAt'], Date>>,
+  // @ts-expect-error per column preserves PostgreSQL row type too
+  Expect<Equal<PerPg['$inferSelect']['isoAt'], string>>,
 ];
 
 // @ts-expect-error a default must have the column's type
@@ -45,6 +60,8 @@ col.integer('n').default('one');
 col.text('n').unique();
 // @ts-expect-error every column is named by the caller
 col.text();
+// @ts-expect-error per column default must match both sides' enum type
+col.per({ pg: () => pgText('s', { enum: ['a', 'b'] }), sqlite: () => sqliteText('s', { enum: ['a', 'b'] }) }).default('c');
 
 const SQL_OF = (v: unknown): unknown =>
   v && typeof v === 'object' && 'queryChunks' in v ? JSON.stringify(v) : v;
@@ -60,6 +77,7 @@ function describeColumns(columns: ReturnType<typeof pgConfig>['columns'] | Retur
     defaultFn: c.defaultFn?.(),
     onUpdateFn: c.onUpdateFn?.(),
     primary: c.primary,
+    autoIncrement: 'autoIncrement' in c ? c.autoIncrement : undefined,
     isUnique: c.isUnique,
     uniqueName: c.uniqueName,
   }));
@@ -87,6 +105,44 @@ describe('defineTable', () => {
     const other = defineTable('u', { a: strict });
     expect(pgConfig(table.pg).columns[0]).toMatchObject({ notNull: false, hasDefault: false });
     expect(sqliteConfig(other.sqlite).columns[0]).toMatchObject({ notNull: true, default: 'x' });
+  });
+
+  it('builds col.per columns matching hand-written tables in both dialects', () => {
+    expect(pgConfig(perDefined.pg).name).toBe('per_items');
+    expect(describeColumns(pgConfig(perDefined.pg).columns)).toEqual(
+      describeColumns(pgConfig(handPerPg).columns),
+    );
+    expect(sqliteConfig(perDefined.sqlite).name).toBe('per_items');
+    expect(describeColumns(sqliteConfig(perDefined.sqlite).columns)).toEqual(
+      describeColumns(sqliteConfig(handPerSqlite).columns),
+    );
+  });
+
+  it('calls col.per factories once per table so one column works in two tables', () => {
+    let pgCalls = 0;
+    let sqliteCalls = 0;
+    const shared = col
+      .per({
+        pg: () => {
+          pgCalls += 1;
+          return pgText('shared');
+        },
+        sqlite: () => {
+          sqliteCalls += 1;
+          return sqliteText('shared');
+        },
+      })
+      .notNull();
+    const t1 = defineTable('t1', { shared });
+    expect(pgCalls).toBe(1);
+    expect(sqliteCalls).toBe(1);
+    const t2 = defineTable('t2', { shared });
+    expect(pgCalls).toBe(2);
+    expect(sqliteCalls).toBe(2);
+    expect(pgConfig(t1.pg).columns[0]?.table).toBe(t1.pg);
+    expect(pgConfig(t2.pg).columns[0]?.table).toBe(t2.pg);
+    expect(sqliteConfig(t1.sqlite).columns[0]?.table).toBe(t1.sqlite);
+    expect(sqliteConfig(t2.sqlite).columns[0]?.table).toBe(t2.sqlite);
   });
 
   it('inserts and selects on SQLite through a createDbClient handle', async () => {
