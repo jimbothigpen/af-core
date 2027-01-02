@@ -11,6 +11,7 @@ Follow the [service standard](./adoption/service-standard.md) for the thirteen n
 ## Order of work
 
 - [Run a service alone](./adoption/standalone.md).
+- [Standalone core dependency inventory](./adoption/standalone-core-parts.md).
 
 Adopt the shared modules in this order so each layer builds on the previous one:
 
