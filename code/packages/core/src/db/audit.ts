@@ -30,7 +30,12 @@ import type { DbBackend, DbClient, SqliteDbClient } from './client.js';
 import { decodeCursor, encodeCursor, InvalidCursorError } from './cursor.js';
 import { searchFullText, type FullTextExcerptPart, type FullTextWhereClause } from './fullText.js';
 import type { Migration } from './migrate.js';
-import { createTextFilter, type TextFilterResult } from './textSearch.js';
+import {
+  createTextFilter,
+  DEFAULT_TEXT_FILTER_MAX_CHARS,
+  TextFilterError,
+  type TextFilterResult,
+} from './textSearch.js';
 import type { TransactionClient } from './transaction.js';
 import { withWriteLock } from './transaction.js';
 import * as pgSchema from './schema.pg.js';
@@ -652,6 +657,9 @@ export async function listAudit(
     }
     if (!isDbClient(target)) {
       throw new Error('listAudit with search requires a DbClient');
+    }
+    if (params.search.length > DEFAULT_TEXT_FILTER_MAX_CHARS) {
+      throw new TextFilterError(`Text search query exceeds maximum of ${DEFAULT_TEXT_FILTER_MAX_CHARS} characters`);
     }
   }
 
