@@ -103,7 +103,7 @@ it('detects own work or marks not-applicable for redis, locks, net, storage grou
 
 it('detects own work or marks not-applicable for mcp-* group (8 ids)', () => {
   const cases: Array<[string, Record<string, string>]> = [
-    ['mcp-server', { 'src/mcp.ts': 'export function checkMcpScope(scopes: string[]) { return scopes.includes("read"); }' }],
+    ['mcp-server', { 'src/mcp.ts': 'export function checkMcpScope(scopes: string[]) { if (!scopes.includes("read")) return Response.json({ error: "Forbidden" }, { status: 403 }); return Response.json({ ok: true }); }' }],
     ['mcp-output-budget', { 'src/mcp.ts': 'export function fmt(x: unknown) { return JSON.stringify(x).slice(0, 1000); }' }],
     ['mcp-client', { 'src/mcp.ts': 'import { Client } from "@modelcontextprotocol/sdk/client/index.js"; void Client;' }],
     ['mcp-server-registry', { 'src/app/api/mcp-servers/route.ts': 'export async function GET() { return Response.json([]); }' }],
@@ -234,7 +234,7 @@ it('detects own work or marks not-applicable for auth group (8 ids)', () => {
     ['oidc-sso', { 'src/oidc.ts': 'import { Issuer } from "openid-client"; void Issuer;' }],
     ['api-keys', { 'src/keys.ts': 'export const sql = "SELECT * FROM api_keys";' }],
     ['af-keys-introspection', { 'src/intro.ts': 'export function introspectCache() { return new Map(); }' }],
-    ['rbac-actor', { 'src/rbac.ts': 'export function mapGroupsToRoles(groups: string[]) { return groups; }' }],
+    ['rbac-actor', { 'src/rbac.ts': 'export function mapGroupsToRoles(groups: string[], mapping: Record<string, string>) { return groups.map((g) => mapping[g] ?? "viewer"); }' }],
     ['csrf-guard', { 'src/csrf.ts': 'export function check(req: Request) { return req.headers.get("origin"); }' }],
     ['auth-audit-routes', { 'src/app/api/audit/route.ts': 'export async function GET() { return Response.json([]); }' }],
   ];

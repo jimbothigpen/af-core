@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports debounced search inputs only for non-zero delayed actions driven by a search input, custom scope checks only when granting or refusing a request by a caller's right, and ad-hoc group-to-role mapping only when code turns identity-provider groups into a role itself.
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now reports `LIKE`/`ILIKE` only inside SQL, custom `Bearer` middleware only when reading an incoming `Authorization` header, and `db-errors` only when a pg or SQLite error's `message` or `detail` goes into a response.
 
 - **Non-breaking** (`@agent-fabric/verify`): `--alignment` now also detects `redis` v4 `createClient()` and `new IORedis.Cluster()`, arrow-function and method forms of custom role fallback runners and gateway endpoint resolvers, and `.replaceAll()` or non-standard redaction placeholders in custom PII redactors.

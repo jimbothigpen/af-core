@@ -1245,6 +1245,83 @@ function exposesDbErrorDetail(node: ts.Node): boolean {
   return leaks && DB_ERROR_CONTEXT_RE.test(surroundingFunction(node) || node.getSourceFile().text);
 }
 
+const SEARCH_VALUE_RE =
+  /\b(?:search\w*|query\w*|searchTerm|searchQuery|filter\w*|keyword\w*|inputValue|debounced\w*|onSearch|runSearch|fetchSearch|doSearch)\b|(?:\.|target\.)value\b/i;
+const SEARCH_EFFECT_DEP_RE = /\b(?:search\w*|query\w*|q|term|keyword\w*|filter\w*|input\w*)\b/i;
+
+function isDebouncedSearchTimeout(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !/^(?:window\.|globalThis\.)?setTimeout$/.test(callee(node) ?? '')) return false;
+  const [cb, delay] = node.arguments;
+  if (!cb || !delay) return false;
+  if (t.isNumericLiteral(delay) && Number(delay.text) <= 0) return false;
+  if (t.isPrefixUnaryExpression(delay)) return false;
+  if (!/search|query|filter|keyword/i.test(surroundingFunction(node))) return false;
+  if (SEARCH_VALUE_RE.test(cb.getText())) return true;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (t.isCallExpression(cur) && /^(?:React\.)?useEffect$/.test(callee(cur) ?? '')) {
+      const deps = cur.arguments[1];
+      if (deps && SEARCH_EFFECT_DEP_RE.test(deps.getText())) return true;
+    }
+    if (t.isFunctionLike(cur)) {
+      const name = functionLikeName(cur);
+      if (/^(?:on|handle)(?:Search|Query|Filter|Input)?Change$|^onSearch$/i.test(name)) return true;
+      if (name) break;
+    }
+  }
+  return false;
+}
+
+const NON_CALLER_SCOPES_RE =
+  /\b(?:selected|available|all|default|supported|known|checked|visible|active|enabled)Scopes?\b|\b(?:cols|columns|fields|headers|keys|tables)\b/i;
+const SCOPE_DECISION_RE =
+  /\bthrow\b|\b(?:401|403)\b|\b(?:Forbidden|Unauthorized|insufficient_scope|denied|access[_ ]denied|not[_ ]allowed|McpError)\b|isError\s*:\s*true|\b(?:next|deny|reject|refuse|abort)\s*\(/i;
+
+function isCustomScopeCheck(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node) || !/\.(?:includes|has)$/.test(callee(node) ?? '')) return false;
+  if (!/scope/i.test(node.getText())) return false;
+  const around = surroundingFunction(node);
+  if (!/(?:mcp|tool)/i.test(around)) return false;
+  if (t.isPropertyAccessExpression(node.expression) && NON_CALLER_SCOPES_RE.test(node.expression.expression.getText())) {
+    return false;
+  }
+  const arg = node.arguments[0];
+  const argText = arg ? (stringText(arg) ?? arg.getText()) : '';
+  if (/_json\b|_schema\b|_col\b|_column\b/i.test(argText)) return false;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (t.isConditionalExpression(cur) && !SCOPE_DECISION_RE.test(cur.getText())) return false;
+    if (t.isIfStatement(cur) || t.isConditionalExpression(cur) || t.isReturnStatement(cur)) {
+      if (SCOPE_DECISION_RE.test(cur.getText())) return true;
+    }
+    if (t.isFunctionLike(cur) && functionLikeName(cur)) break;
+  }
+  return SCOPE_DECISION_RE.test(around);
+}
+
+const GROUP_COLLECTION_RE = /(?:^|\.)groups$/i;
+const ROLE_CONTEXT_RE =
+  /\brole\b|\broles\b|['"`](?:admin|editor|viewer|operator|owner|member|user)['"`]/i;
+
+function isAdHocGroupToRoleMapping(node: ts.Node): boolean {
+  const t = getTs();
+  if (t.isForOfStatement(node)) {
+    return GROUP_COLLECTION_RE.test(node.expression.getText()) && ROLE_CONTEXT_RE.test(node.statement.getText());
+  }
+  if (!t.isCallExpression(node) || !t.isPropertyAccessExpression(node.expression)) return false;
+  const method = node.expression.name.text;
+  if (!/^(?:map|flatMap|reduce|includes|some)$/.test(method)) return false;
+  if (!GROUP_COLLECTION_RE.test(node.expression.expression.getText())) return false;
+  if (ROLE_CONTEXT_RE.test(node.getText())) return true;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (t.isIfStatement(cur) || t.isConditionalExpression(cur) || t.isReturnStatement(cur) || t.isVariableDeclaration(cur)) {
+      if (ROLE_CONTEXT_RE.test(cur.getText())) return true;
+    }
+    if (t.isFunctionLike(cur) && functionLikeName(cur)) break;
+  }
+  return false;
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
@@ -1433,11 +1510,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'fs/promises file upload stores': nodes((node) =>
     /(?:upload|blob|file)/i.test(surroundingFunction(node)) &&
     /(?:^|\.)writeFile$/.test(callee(node) ?? '')),
-  'custom scope checks': nodes((node) =>
-    /(?:mcp|tool)/i.test(surroundingFunction(node)) &&
-    getTs().isCallExpression(node) &&
-    /\.(?:includes|has)$/.test(callee(node) ?? '') &&
-    /scope/i.test(node.getText())),
+  'custom scope checks': nodes(isCustomScopeCheck),
   'JSON.stringify truncation': nodes((node) =>
     getTs().isCallExpression(node) &&
     /\.slice$/.test(callee(node) ?? '') &&
@@ -1518,8 +1591,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /\.[jt]sx$/.test(node.getSourceFile().fileName) &&
     (getTs().isFunctionDeclaration(node) || getTs().isVariableDeclaration(node)) &&
     /^(?:Toast|Toaster|ToastProvider)$/i.test(node.name?.getText() ?? '')),
-  'custom debounced search inputs': nodes((node) =>
-    /search/i.test(surroundingFunction(node)) && callee(node) === 'setTimeout'),
+  'custom debounced search inputs': nodes(isDebouncedSearchTimeout),
   'ad-hoc URLSearchParams search state': nodes((node) => {
     if (!/\.[jt]sx$/.test(node.getSourceFile().fileName) || !getTs().isNewExpression(node) || callee(node) !== 'URLSearchParams') return false;
     const around = surroundingFunction(node);
@@ -1594,10 +1666,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /introspect/i.test(surroundingFunction(node)) &&
     getTs().isNewExpression(node) &&
     callee(node) === 'Map'),
-  'ad-hoc group-to-role mapping': nodes((node) =>
-    /(?:group|role).*map|map.*(?:group|role)/i.test(surroundingFunction(node)) &&
-    getTs().isIdentifier(node) &&
-    /^groups$/i.test(node.text)),
+  'ad-hoc group-to-role mapping': nodes(isAdHocGroupToRoleMapping),
   'custom Origin/Referer checks': headerContext(/^(?:origin|referer)$/i),
 };
 
