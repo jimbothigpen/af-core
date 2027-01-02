@@ -83,6 +83,7 @@ const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
 /** Code that is not the running service. It counts as use only for `TEST_AREA` and `SCRIPT_AREAS`. */
 export const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|e2e|[^/]+-tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:vitest|jest|playwright)\.config\./i;
 export const SCRIPT_PATH_RE = /(?:^|\/)scripts\//;
+const MIGRATION_PATH_RE = /(?:^|\/)(?:migrations\/|migrate\.ts$)/;
 const TEST_AREA = 'testing';
 /** Non-testing-area entries whose use in test files still counts (e.g. validating against core's catalogue). */
 const TEST_ALLOWED_IDS = new Set(['capability-catalogue']);
@@ -301,9 +302,9 @@ function packages(names: readonly string[], name?: string): Detector {
 }
 
 /** Text of a string or template, without the holes. */
-function stringText(node: ts.Node): string | undefined {
+function stringText(node: ts.Node, hole = '?'): string | undefined {
   const t = getTs();
-  if (t.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join('?');
+  if (t.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(hole);
   return literalText(node);
 }
 
@@ -1140,6 +1141,17 @@ function isPlusConcat(node: ts.Node | undefined): node is ts.BinaryExpression {
   return t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.PlusToken;
 }
 
+/** Stands for a value that the code puts into SQL text, so that it differs from a `?` written there. */
+const HOLE = '\0';
+const SQL_LITERAL = String.raw`'(?:[^'${HOLE}]|'')*'`;
+const CONSTANT_LIKE_RE = new RegExp(
+  String.raw`\b(?:I?LIKE)\s+(?:(?:lower|upper)\s*\(\s*${SQL_LITERAL}\s*\)|${SQL_LITERAL}(?!'|\s*\|\|))`, 'gi');
+
+/** A LIKE whose pattern is a constant written in the SQL filters no text that a user gives. */
+const dropConstantLikes = (sql: string): string => sql.replace(CONSTANT_LIKE_RE, "= ''").replaceAll(HOLE, '?');
+
+const holedText = (node: ts.Node): string | undefined => stringText(node, HOLE);
+
 function concatStringText(node: ts.Node): string | undefined {
   if (!isPlusConcat(node) || isPlusConcat(node.parent)) return undefined;
   let hasLiteral = false;
@@ -1150,12 +1162,12 @@ function concatStringText(node: ts.Node): string | undefined {
       collect(expr.right);
       return;
     }
-    const text = stringText(expr);
+    const text = holedText(expr);
     if (text !== undefined) {
       hasLiteral = true;
       parts.push(text);
     } else {
-      parts.push('?');
+      parts.push(HOLE);
     }
   };
   collect(node);
@@ -1187,14 +1199,14 @@ function likeTextFilters(pattern: RegExp): Detector {
       const sanitized = marked.replace(/\b(?:I?LIKE)(\s+__HOLE_\d+__)(?=\s|$|[);,])/gi, (full, rhs, offset: number) => {
         const operand = trailingSqlOperand(marked.slice(0, offset));
         return isIdCastToText(operand, holes) ? '=' : full;
-      }).replace(/__HOLE_\d+__/g, '?');
-      return pattern.test(sanitized);
+      }).replace(/__HOLE_\d+__/g, HOLE);
+      return pattern.test(dropConstantLikes(sanitized));
     }
     const concat = concatStringText(node);
-    if (concat !== undefined) return hasSqlLikeContext(concat, pattern);
+    if (concat !== undefined) return hasSqlLikeContext(dropConstantLikes(concat), pattern);
     if (isPlusConcat(node.parent)) return false;
-    const text = stringText(node);
-    return text !== undefined && hasSqlLikeContext(text, pattern);
+    const text = holedText(node);
+    return text !== undefined && hasSqlLikeContext(dropConstantLikes(text), pattern);
   });
 }
 
@@ -1491,6 +1503,41 @@ function isCustomPiiRedactor(node: ts.Node): boolean {
   return isPersonalDataPattern(pattern.getText(), replacementText, fnName);
 }
 
+const RUNNER_CONTEXT = 'ModelSlotRunnerContext';
+
+/** The local names under which the file imports the context type of core's runner. */
+function runnerContextNames(ast: ts.SourceFile): Set<string> {
+  const t = getTs();
+  return new Set(ast.statements.flatMap((statement) => {
+    if (!t.isImportDeclaration(statement) || !FABRIC_MODULE_RE.test(literalText(statement.moduleSpecifier) ?? '')) return [];
+    const named = statement.importClause?.namedBindings;
+    if (!named || !t.isNamedImports(named)) return [];
+    return named.elements.filter((item) => (item.propertyName ?? item.name).text === RUNNER_CONTEXT).map((item) => item.name.text);
+  }));
+}
+
+/** A function that only puts together the context that core's `ModelSlotRunner` takes. */
+function buildsRunnerContext(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isFunctionLike(node)) return false;
+  const names = runnerContextNames(node.getSourceFile());
+  const isContext = (type: ts.TypeNode | undefined): boolean => !!type && names.has(type.getText());
+  const returned = returnedBy(node);
+  const builds = returned.length > 0 && returned.every((value) => {
+    let object = value;
+    let typed = isContext(node.type);
+    while (t.isParenthesizedExpression(object) || t.isSatisfiesExpression(object) || t.isAsExpression(object)) {
+      if (!t.isParenthesizedExpression(object)) typed ||= isContext(object.type);
+      object = object.expression;
+    }
+    if (!typed || !t.isObjectLiteralExpression(object)) return false;
+    const members = new Set(object.properties.map((property) => property.name?.getText()));
+    return members.has('getRoleSlot') && members.has('resolveEndpoint');
+  });
+  // Trying one target after another is a runner's work, wherever the function puts it.
+  return builds && !/\btry\s*\{|\bfor\s*\(|\bwhile\s*\(|\.catch\s*\(/.test(node.getText());
+}
+
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
     signsOwnSessionCookies(getTs(), scan.source.ast) ? [1] : ownStoreMembers(scan),
@@ -1705,7 +1752,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom embedding batch loops': httpCalls(/\/embeddings\b/),
   'custom role fallback runners': nodes((node) => {
     const name = functionLikeName(node);
-    if (!name) return false;
+    if (!name || buildsRunnerContext(node)) return false;
     if (/^(?:runRole|resolveRoleSlot|fallbackRunner)$/i.test(name)) return true;
     if (!/(?:role|slot)/i.test(name) || !/(?:run|runner|fallback|execute|invoke|call)/i.test(name)) return false;
     const body = node.getText();
@@ -1798,7 +1845,9 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /tokenize/i.test(surroundingFunction(node)) && /\.split$/.test(callee(node) ?? '')),
   'custom audit_logs inserts': strings(/\bINSERT\s+INTO\s+audit_logs?\b/i),
   'ad-hoc mutation logging': nodes((node) => /audit/i.test(surroundingFunction(node)) && insertsAuditRows(node)),
-  'hand-written cross-tenant audit queries': strings(/\bFROM\s+audit_logs?\b/i),
+  // A migration that reads rows to convert them is no audit query.
+  'hand-written cross-tenant audit queries': (scan) =>
+    MIGRATION_PATH_RE.test(scan.source.file) ? [] : strings(/\bFROM\s+audit_logs?\b/i)(scan),
   'ad-hoc MCP tool naming and schema checks': nodes((node) =>
     getTs().isFunctionDeclaration(node) &&
     /^(?:validateMcpTool|checkToolName|validateToolSchema)$/i.test(node.name?.text ?? '')),
