@@ -71,6 +71,7 @@ export {
 export {
   HaTopologyError,
   assertHaTopology,
+  resolveCacheBackend,
   resolveHaTopology,
   type AssertHaTopologyInput,
   type CacheBackend,

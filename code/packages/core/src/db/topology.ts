@@ -8,6 +8,7 @@
  */
 
 import { getEnvBool, getEnvInt } from '../config/env.js';
+import { resolveRedisConfig } from '../cache/config.js';
 
 export class HaTopologyError extends Error {
   constructor(message: string) {
@@ -33,6 +34,17 @@ export function resolveHaTopology(env: NodeJS.ProcessEnv = process.env): HaTopol
 
 /** `standalone` (the `RedisBackend` name for a single Redis server) is a shared cache, like `redis`. */
 export type CacheBackend = 'redis' | 'standalone' | 'memory' | 'sentinel';
+
+/**
+ * The cache backend the deployment has: `memory` when neither `REDIS_URL` nor
+ * `REDIS_SENTINELS` is set. Only read under HA, so that a single replica with a
+ * malformed Redis setting is not stopped at the database client.
+ */
+export function resolveCacheBackend(env: NodeJS.ProcessEnv = process.env): CacheBackend {
+  if (!resolveHaTopology(env).required) return 'memory';
+  return resolveRedisConfig(env).backend;
+}
+
 
 export interface AssertHaTopologyInput {
   /** Database backend in use. */
