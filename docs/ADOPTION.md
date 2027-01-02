@@ -61,6 +61,9 @@ Services with an OpenAI-compatible or AG-UI interface serve `/api/v1/chat/comple
 9. **The walk (`af-verify --only walk`)** — [docs/adoption/walk.md](./adoption/walk.md)
    Go through a finished service in a real browser: every step names what is missing.
 
+10. **Run a service alone** — [standalone](./adoption/standalone.md)
+Verify readiness without PostgreSQL, Redis or a peer.
+
 ## Verification
 
 All TypeScript samples in `docs/ADOPTION.md` and `docs/adoption/*.md` are typechecked against the built `@agent-fabric/core` and `@agent-fabric/models` packages by [adoption.test.ts](../code/packages/core/test/docs/adoption.test.ts).

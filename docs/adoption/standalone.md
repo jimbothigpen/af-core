@@ -29,8 +29,11 @@ The result shows the last answer of `/api/ready`, or the last lines the service 
 3. A query runs only on PostgreSQL: add the SQLite branch (`client.backend`) and test both.
 4. A Redis client is required: use `createRateLimiter`, `createLock` and `createGuardedCache` of `@agent-fabric/core/cache`, which work in memory or do without a cache.
 
-For HA, pass both backends to the topology check of `@agent-fabric/core/db`; `createDbClient` checks the database only:
+For HA, `createDbClient` checks both stores at boot: with `HA_MODE` or `REPLICAS` above 1, it refuses SQLite and refuses a missing Redis (`REDIS_URL`, `REDIS_SENTINELS`, or `REDIS_BACKEND`), naming both in one error. A single replica is not checked and starts with either store, or neither. To check a service that opens the database itself, pass both backends to `assertHaTopology`:
 
 ```ts
-assertHaTopology({ backend: client.backend, cache: resolveRedisConfig().backend });
+import { assertHaTopology } from '@agent-fabric/core/db';
+import { resolveRedisConfig } from '@agent-fabric/core/cache';
+
+assertHaTopology({ backend: 'postgres', cache: resolveRedisConfig().backend });
 ```
