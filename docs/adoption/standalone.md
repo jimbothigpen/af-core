@@ -18,7 +18,7 @@ npm run build
 npx af-verify --only standalone .
 ```
 
-The check starts the built service as `--only walk --local` does (`next start`, or `walk.start` of `af-verify.json`), with `NODE_ENV=production`, a temporary `DATA_DIR` and no PostgreSQL, Redis or peer setting. No test switch is needed: `AF_TEST_ALLOW_LOCAL_STATE` is ignored, and `/api/ready` no longer reports `testLocalStateAllowed`. It inherits none from your shell. It passes when `GET /api/ready` answers HTTP 200 with `"status": "ready"` within 60 seconds.
+The check starts the built service as `--only walk --local` does (`next start`, or `walk.start` of `af-verify.json`), with `NODE_ENV=production`, a temporary `DATA_DIR` and no PostgreSQL, Redis, S3, OpenBao or peer setting (their names are set empty, so a `.env` file cannot fill them either). No test switch is needed: `AF_TEST_ALLOW_LOCAL_STATE` is ignored, and `/api/ready` no longer reports `testLocalStateAllowed`. It inherits none from your shell. It passes when `GET /api/ready` answers HTTP 200 with `"status": "ready"` within 60 seconds. The service runs in its own process group, and the check ends the whole group when it is done.
 
 ## When it fails
 

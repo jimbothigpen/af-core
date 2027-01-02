@@ -97,12 +97,40 @@ export function localServiceEnv(port: number, dataDir: string): NodeJS.ProcessEn
   };
 }
 
-/** Ends the started service: SIGTERM, and SIGKILL after 5 s. */
+/** Ends the started service and its children: SIGTERM to its process group, and SIGKILL after 5 s. */
 export async function stopService(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise<void>((done) => child.once('exit', () => done()));
-  child.kill('SIGTERM');
-  const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
-  await exited;
-  clearTimeout(timer);
+  const pid = child?.pid;
+  if (!child || pid === undefined) return;
+  const signal = (name: NodeJS.Signals): void => {
+    try {
+      process.kill(-pid, name);
+    } catch {
+      try {
+        child.kill(name);
+      } catch {
+        // Already gone.
+      }
+    }
+  };
+  const groupAlive = (): boolean => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  };
+  const running = (): boolean => child.exitCode === null && child.signalCode === null;
+  signal('SIGTERM');
+  const deadline = Date.now() + 5_000;
+  while ((running() || groupAlive()) && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  if (running() || groupAlive()) {
+    signal('SIGKILL');
+    const killDeadline = Date.now() + 1_000;
+    while ((running() || groupAlive()) && Date.now() < killDeadline) {
+      await new Promise((done) => setTimeout(done, 25));
+    }
+  }
 }
