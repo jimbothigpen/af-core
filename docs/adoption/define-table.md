@@ -259,14 +259,17 @@ An empty result is not proof of the following. Check these by hand.
 
 `checkDeclaredTable`:
 
-- The expression text of check constraints, partial index `WHERE` predicates and non-literal SQL defaults: only their presence is compared. Checks are matched by name.
-- Index expressions, sort order, method and operator class.
+- The expression text of check constraints, partial index `WHERE` predicates, generated columns and non-literal SQL defaults: only their presence is compared. Checks are matched by name.
+- Index expressions, sort order, method, operator class and included columns.
 - On SQLite, check constraints without a name. (On PostgreSQL an unnamed check has a name the database gave it and is reported unless declared under that name.)
 - `$defaultFn` and `$onUpdateFn`: they are not in the database.
 - Column types on SQLite beyond type affinity: for example a boolean, a timestamp and an integer are all `integer`.
 - On SQLite, whether a primary key column is nullable.
 - The names of primary keys, foreign keys and SQLite unique constraints, and whether a uniqueness is a constraint or a unique index.
-- Policies, row level security and triggers.
+- Collations on PostgreSQL, and on SQLite those of columns and of non-unique indexes that no unique index or primary key uses.
+- Identity sequence options (start, increment and the like), the values of an enum type, and the number of dimensions or size of a PostgreSQL array.
+- Deferrability of constraints, SQLite `ON CONFLICT` clauses, `STRICT` and `WITHOUT ROWID`.
+- Row level security policies and `FORCE ROW LEVEL SECURITY` (only whether row level security is enabled is compared: declared by `enableRLS()` or a policy), triggers, and exclusion constraints without an index.
 - Tables you do not pass to it.
 
 ## Settings and options
