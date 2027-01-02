@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Non-breaking** (`@agent-fabric/verify`): `--alignment` reports a hand-written MCP call only where the code builds or sends a `tools/list` or `tools/call` request; a server that reads the method of an incoming request is no longer reported.
 - **Breaking** (`@agent-fabric/core`, `@agent-fabric/verify`): production now permits standalone SQLite and local blobs without `AF_TEST_ALLOW_LOCAL_STATE`. Local stores warn about ephemeral container data; mount the data directory to retain it. `assertProductionDatabase` is deprecated and only warns: services upgrading to 0.4.28 remove that call, tests that expect it to throw, and their own production SQLite guard. The old test flag is ignored, `/api/ready` no longer reports `testLocalStateAllowed`, and `local-state` no longer rejects the flag. Dockerfile `VOLUME` remains prohibited; operator-selected mounts remain supported. HA still requires PostgreSQL and Redis.
 - **Non-breaking** (`@agent-fabric/core`, af-template): `SettingsPage.warning` displays a production local-state notice; the template passes the same SQLite warning used in its logs.
 - **Non-breaking** (`@agent-fabric/core`): agent action/proposal routes return `404` on malformed percent-encoded IDs instead of throwing `URIError`, and `createServiceProtocols` reports a plain status error without upstream body text when `options.chat` returns an empty or non-JSON error response.

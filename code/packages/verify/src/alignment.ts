@@ -459,6 +459,44 @@ const loginSigns: readonly Detector[] = [
   ...['name', 'autoComplete'].map((name) => jsx(/^input$/, { name, value: 'username' })),
 ];
 
+// ── hand-written MCP calls ─────────────────────────────────────────────────
+
+/** An MCP tool method by itself, or inside the text of a JSON-RPC message. */
+const MCP_METHOD_RE = /^tools\/(?:list|call)$|"method"\s*:\s*"tools\/(?:list|call)"/;
+/** Names of functions that send; those that register, test or log a method do not. */
+const SENDER_RE = /^(?!(?:is|has|on|handle|set|register|assert|check|should|match|log)(?![a-z]))(?!.*Handler$).*(?:rpc|send|request|call|invoke|post|fetch|write)/i;
+
+/** True when the expression can be an MCP tool method, also through a `const` or a choice. */
+function isMcpMethod(value: ts.Expression): boolean {
+  const t = getTs();
+  if (t.isParenthesizedExpression(value) || t.isAsExpression(value) || t.isSatisfiesExpression(value) ||
+    t.isNonNullExpression(value)) return isMcpMethod(value.expression);
+  if (t.isConditionalExpression(value)) return isMcpMethod(value.whenTrue) || isMcpMethod(value.whenFalse);
+  if (t.isBinaryExpression(value)) return isMcpMethod(value.left) || isMcpMethod(value.right);
+  if (t.isIdentifier(value)) {
+    const initializer = constValue(value);
+    return initializer !== undefined && isMcpMethod(initializer);
+  }
+  return MCP_METHOD_RE.test(stringText(value) ?? '');
+}
+
+/**
+ * A request that the code builds (a `method` or `body` that it fills) or sends (an
+ * argument of a sending function). Reading an incoming method is neither.
+ */
+const sendsMcpRequest = nodes((node) => {
+  const t = getTs();
+  const filled = (name: string): boolean => /^["']?(?:method|body)["']?$/.test(name);
+  if (t.isPropertyAssignment(node)) return filled(node.name.getText()) && isMcpMethod(node.initializer);
+  if (t.isShorthandPropertyAssignment(node)) return filled(node.name.text) && isMcpMethod(node.name);
+  if (t.isBinaryExpression(node)) {
+    return node.operatorToken.kind === t.SyntaxKind.EqualsToken && t.isPropertyAccessExpression(node.left) &&
+      filled(node.left.name.text) && isMcpMethod(node.right);
+  }
+  return t.isCallExpression(node) && SENDER_RE.test(callee(node)?.split('.').pop() ?? '') &&
+    node.arguments.some(isMcpMethod);
+});
+
 // ── WWW-Authenticate ───────────────────────────────────────────────────────
 
 const CHALLENGE_HEADER_RE = /^www-authenticate$/i;
@@ -1223,7 +1261,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /content\s*:\s*\[\s*\{\s*type\s*:\s*['"]text['"]/.test(node.getText()) &&
     !/budget|truncat|maxBytes/i.test(node.getSourceFile().text)),
   'own mcp_client_servers table': strings(/\bmcp_client_servers\b/i),
-  'hand-written JSON-RPC calls to MCP servers': strings(/\btools\/(?:list|call)\b/),
+  'hand-written JSON-RPC calls to MCP servers': sendsMcpRequest,
   'custom outbox tables': strings(/\b(?:outbox_events|mcp_outbox|event_outbox)\b/i),
   'custom event polling/webhook dispatchers': nodes((node) =>
     /(?:outbox|dispatchEvents|pollEvents)/i.test(surroundingFunction(node)) &&
