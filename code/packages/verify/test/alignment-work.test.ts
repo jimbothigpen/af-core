@@ -193,7 +193,7 @@ it('detects own work or marks not-applicable for ops-* group (8 ids)', () => {
     ['capabilities-endpoint', { 'src/app/api/capabilities/route.ts': 'export async function GET() { return Response.json({}); }' }],
     ['openapi-spec', { 'public/openapi.json': '{"openapi":"3.1.0","paths":{}}' }],
     ['route-table', { 'src/server.ts': 'export function handle(url: URL) { if (url.pathname === "/x") return 1; return 0; }' }],
-    ['idempotency', { 'src/idem.ts': 'export const tbl = "idempotency_keys";' }],
+    ['idempotency', { 'src/idem.ts': 'export const sql = "SELECT * FROM idempotency_keys";' }],
     ['background-jobs', { 'src/jobs.ts': 'export function start(queue: any) { setInterval(() => queue.processNext(), 1000); }' }],
   ];
   for (const [id, files] of cases) {

@@ -172,3 +172,31 @@ describe('GIN index', () => {
     })).toEqual(['migrations/column.ts', 'migrations/expression.ts', 'migrations/indexed.ts', 'migrations/trigram.ts']);
   });
 });
+
+describe('idempotency_keys table', () => {
+  const rule = 'custom idempotency_keys tables';
+
+  it('is not an idempotency_key column on another table', () => {
+    expect(found(rule, {
+      'src/pg-tasks.ts': 'export const tasks = pgTable("tasks", { id: text("id"), idempotencyKey: text("idempotency_key") });',
+      'src/sqlite-tasks.ts': 'export const tasks = sqliteTable("tasks", { id: text("id"), idempotencyKey: text("idempotency_key") });',
+      'src/alter.ts': 'db.exec("ALTER TABLE tasks ADD COLUMN idempotency_key text");',
+      'src/create-tasks.ts': 'db.exec("CREATE TABLE tasks (id text, idempotency_key text)");',
+    })).toEqual([]);
+  });
+
+  it('is a table definition or SQL reading or writing idempotency_keys', () => {
+    expect(found(rule, {
+      'src/create.ts': 'db.exec("CREATE TABLE idempotency_keys (key text PRIMARY KEY)");',
+      'src/pg.ts': 'export const idem = pgTable("idempotency_keys", {});',
+      'src/sqlite.ts': 'export const idem = sqliteTable("idempotency_keys", {});',
+      'src/select.ts': 'export const q = "SELECT * FROM idempotency_keys WHERE key = $1";',
+      'src/insert.ts': 'export const q = "INSERT INTO idempotency_keys (key) VALUES ($1)";',
+      'src/update.ts': 'export const q = "UPDATE idempotency_keys SET response = $1 WHERE key = $2";',
+      'src/delete.ts': 'export const q = "DELETE FROM idempotency_keys WHERE expires_at < $1";',
+    })).toEqual([
+      'src/create.ts', 'src/delete.ts', 'src/insert.ts', 'src/pg.ts',
+      'src/select.ts', 'src/sqlite.ts', 'src/update.ts',
+    ]);
+  });
+});

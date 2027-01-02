@@ -1354,7 +1354,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom request validation wrappers': nodes((node) =>
     /(?:parse|validate)(?:Body|Query|Request)/i.test(surroundingFunction(node)) &&
     /\.safeParse$/.test(callee(node) ?? '')),
-  'custom idempotency_keys tables': strings(/\bidempotency_keys?\b/i),
+  'custom idempotency_keys tables': usesTable('idempotency_keys'),
   'custom setInterval task loops': taskLoops,
   'ad-hoc in-memory job queues': nodes((node) =>
     getTs().isClassDeclaration(node) && /JobQueue|TaskQueue/i.test(node.name?.text ?? '')),
