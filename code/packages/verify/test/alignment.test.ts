@@ -1150,6 +1150,47 @@ describe('rights and audit contract used through core', () => {
     expect(state(report, 'ai-fallback')).toBe('not-applicable');
   });
 
+  describe('core model roles as a use of ai-fallback', () => {
+    const fallback = catalogue.find((item) => item.id === 'ai-fallback')!;
+    const define = "import { defineModelRoles } from '@agent-fabric/core/ai';\nexport const roles = defineModelRoles('af-x');\n";
+    const ownLoop = 'export async function run(models: string[]) { for (const m of models) { try { return await complete(m); } catch {} } }';
+
+    it.each([
+      ['in the same file', { 'src/models.ts': `${define}roles.resolveRole('chat');` }, 'src/models.ts:3'],
+      ['in another file of the service', {
+        'src/models.ts': define,
+        'src/chat.ts': "export const chat = (models: any) => models.roles.resolveRole('chat');",
+      }, 'src/chat.ts:1'],
+    ])('counts defineModelRoles with a resolveRole call %s', (_, files, place) => {
+      const report = checkAlignment(service(files), [fallback]);
+      expect(report.errors).toEqual([]);
+      expect(state(report, 'ai-fallback')).toBe('used');
+      expect(report.entries[0]!.used).toEqual([place]);
+    });
+
+    it.each([
+      ['defineModelRoles with no resolveRole call', { 'src/models.ts': define }],
+      ['a resolveRole call without defineModelRoles', { 'src/x.ts': "export const f = (rbac: any) => rbac.resolveRole('admin');" }],
+      ["a defineModelRoles of the service's own", {
+        'src/x.ts': "import { defineModelRoles } from './own';\ndefineModelRoles().resolveRole('chat');",
+      }],
+      ['defineModelRoles in a test only', {
+        'test/models.test.ts': define,
+        'src/x.ts': "export const f = (rbac: any) => rbac.resolveRole('admin');",
+      }],
+    ])('does not count %s', (_, files) => {
+      const report = checkAlignment(service(files), [fallback]);
+      expect(state(report, 'ai-fallback')).toBe('not-applicable');
+    });
+
+    it('still reports an own fallback loop beside resolveRole', () => {
+      const dir = service({ 'src/models.ts': `${define}roles.resolveRole('chat');`, 'src/ai.ts': ownLoop });
+      const report = checkAlignment(dir, [fallback]);
+      expect(state(report, 'ai-fallback')).toBe('own');
+      expect(report.entries[0]!.own.map((found) => found.file)).toEqual(['src/ai.ts']);
+    });
+  });
+
   it('is answered in af-template', () => {
     const dir = fileURLToPath(new URL('../../../template', import.meta.url));
     const report = checkAlignment(dir, catalogue);
