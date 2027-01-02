@@ -51,6 +51,34 @@ describe('a single replica with no PostgreSQL and no Redis', () => {
     await held?.release();
   });
 
+  it('opens PostgreSQL alone, without Redis', async () => {
+    const client = await createDbClient({ env: { ...alone(), DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' } });
+    try {
+      expect(client.backend).toBe('postgres');
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('opens PostgreSQL with one replica and no Redis', async () => {
+    const client = await createDbClient({
+      env: { ...alone(), DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db', REPLICAS: '1' },
+    });
+    try {
+      expect(client.backend).toBe('postgres');
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('refuses PostgreSQL at boot in HA, where Redis is required too', async () => {
+    for (const env of [{ HA_MODE: 'true' }, { REPLICAS: '2' }]) {
+      await expect(
+        createDbClient({ env: { ...alone(), DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db', ...env } }),
+      ).rejects.toThrow(/in-memory|Redis/i);
+    }
+  });
+
   it('passes the topology check, which HA does not', () => {
     expect(assertHaTopology({ backend: 'sqlite', cache: 'memory', env: {} }).required).toBe(false);
     for (const env of [{ HA_MODE: 'true' }, { REPLICAS: '2' }]) {
