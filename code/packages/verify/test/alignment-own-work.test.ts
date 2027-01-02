@@ -160,6 +160,12 @@ describe('GIN index', () => {
     })).toEqual([]);
   });
 
+  it('does not report a message string mentioning tsvector', () => {
+    expect(found(rule, {
+      'src/diag.ts': 'export const msg = \'unexpected column "search_tsv" (tsvector)\';',
+    })).toEqual([]);
+  });
+
   it('is full-text search on a tsvector, to_tsvector or trigram expression', () => {
     expect(found(rule, {
       'migrations/column.ts': migration('ALTER TABLE notes ADD COLUMN body_tsv tsvector'),
@@ -407,5 +413,39 @@ describe('ad-hoc group-to-role mapping', () => {
     expect(found(rule, {
       'src/custom-map.ts': 'export function mapGroupsToRole(identity: { groups: string[] }, roleMapping: Record<string, string>) { for (const group of identity.groups) { const role = roleMapping[group]; if (role) return role; } return "viewer"; }',
     })).toEqual(['src/custom-map.ts']);
+  });
+});
+
+describe('hand-written pathname matching', () => {
+  const rule = 'hand-written pathname matching';
+
+  it('does not report URL building or normalising to one constant', () => {
+    expect(found(rule, {
+      'src/server.ts': 'export function build(url: URL) { url.pathname = "/api/audit"; return url.toString(); }',
+      'src/router.ts': 'const ROUTE = "/api/audit"; export function norm(pathname: string) { return pathname === ROUTE ? pathname : ROUTE; }',
+    })).toEqual([]);
+  });
+
+  it('reports dispatch on an incoming request path', () => {
+    expect(found(rule, {
+      'src/server.ts': 'export function handle(url: URL) { if (url.pathname === "/api/audit") return Response.json({ ok: true }); return new Response("not found", { status: 404 }); }',
+    })).toEqual(['src/server.ts']);
+  });
+});
+
+describe('custom bootstrap config file readers and writers', () => {
+  const rule = 'custom bootstrap config file readers and writers';
+
+  it('does not report reading a CA certificate for a database client', () => {
+    expect(found(rule, {
+      'src/db-config.ts': 'import fs from "node:fs"; export function loadInfraDbConfig(caFile: string) { const ca = fs.readFileSync(caFile, "utf8"); return { ssl: { ca } }; }',
+    })).toEqual([]);
+  });
+
+  it('reports reading or writing the service bootstrap or saved-settings file', () => {
+    expect(found(rule, {
+      'src/boot.ts': 'import fs from "node:fs"; export function loadBootstrapConfig(bootstrapPath: string) { return JSON.parse(fs.readFileSync(bootstrapPath, "utf8")); }',
+      'src/save.ts': 'import fs from "node:fs"; export function saveInfraConfig(settingsFile: string, data: unknown) { fs.writeFileSync(settingsFile, JSON.stringify(data)); }',
+    })).toEqual(['src/boot.ts', 'src/save.ts']);
   });
 });

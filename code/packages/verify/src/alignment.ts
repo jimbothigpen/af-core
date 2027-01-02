@@ -1322,6 +1322,87 @@ function isAdHocGroupToRoleMapping(node: ts.Node): boolean {
   return false;
 }
 
+const TSVECTOR_SQL_FN_RE = /\b(?:to_tsvector|plainto_tsquery|websearch_to_tsquery|phraseto_tsquery|to_tsquery)\s*\(/i;
+const TSVECTOR_SQL_DDL_RE =
+  /\b(?:CREATE(?:\s+TEMP(?:ORARY)?)?\s+TABLE|ALTER\s+TABLE|ADD(?:\s+COLUMN)?|CREATE(?:\s+UNIQUE)?\s+INDEX|USING\s+GIN|GENERATED\s+ALWAYS\s+AS)\b[\s\S]*\b(?:tsvector|gin_trgm_ops)\b|::\s*tsvector\b|\bCAST\s*\([^)]+\s+AS\s+tsvector\b/i;
+const TSVECTOR_IDENT_RE = /\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery|gin_trgm_ops)\b/i;
+
+function isTsvectorSqlOrSchema(node: ts.Node): boolean {
+  const t = getTs();
+  if (t.isCallExpression(node)) {
+    const name = callee(node) ?? '';
+    return /(?:^|\.)tsvector$/i.test(name);
+  }
+  if (isSqlTaggedTemplate(node)) {
+    return TSVECTOR_IDENT_RE.test(stringText(node) ?? '');
+  }
+  const text = concatStringText(node) ?? (isPlusConcat(node.parent) ? undefined : stringText(node));
+  if (text === undefined) return false;
+  if (TSVECTOR_SQL_FN_RE.test(text) || TSVECTOR_SQL_DDL_RE.test(text)) return true;
+  return /^\s*tsvector\s*$/i.test(text) && /(?:customType|dataType)/i.test(surroundingFunction(node));
+}
+
+function isBootstrapConfigFileIo(node: ts.Node): boolean {
+  const t = getTs();
+  if (!t.isCallExpression(node)) return false;
+  const call = callee(node) ?? '';
+  if (!/(?:^|\.)(?:readFile|writeFile)(?:Sync)?$/.test(call)) return false;
+  if (!/(?:bootstrap|infra).*config/i.test(surroundingFunction(node))) return false;
+  const pathText = node.arguments[0]?.getText() ?? '';
+  const holder = holderName(node);
+  const dataText = /writeFile/.test(call) ? (node.arguments[1]?.getText() ?? '') : '';
+  if (/\b(?:ca|cert|certificate|pem|key|tls|ssl|privkey|pubkey)\b|\.(?:pem|crt|cer|key|der|p12)\b/i.test(pathText)) {
+    return false;
+  }
+  if (/^(?:ca|cert|certificate|key|pem|privateKey|publicKey)$/i.test(holder)) return false;
+  return /(?:bootstrap|settings|config|\.json\b)/i.test(pathText) ||
+    /(?:bootstrap|settings|config)/i.test(holder) ||
+    /(?:bootstrap|settings|config)/i.test(dataText);
+}
+
+function hasDispatchAction(node: ts.Node): boolean {
+  const t = getTs();
+  let found = false;
+  walkNodes(node, (child) => {
+    if (t.isCallExpression(child) || t.isNewExpression(child) || t.isAwaitExpression(child)) found = true;
+  });
+  return found;
+}
+
+function isPathnameDispatch(node: ts.Node): boolean {
+  const t = getTs();
+  if (!/(?:^|\/)(?:app\/.*\/route|pages\/api\/.*|server|router)\.[cm]?[jt]sx?$/.test(node.getSourceFile().fileName)) {
+    return false;
+  }
+  if (!t.isBinaryExpression(node)) return false;
+  const op = node.operatorToken.kind;
+  if (
+    op !== t.SyntaxKind.EqualsEqualsEqualsToken &&
+    op !== t.SyntaxKind.ExclamationEqualsEqualsToken &&
+    op !== t.SyntaxKind.EqualsEqualsToken &&
+    op !== t.SyntaxKind.ExclamationEqualsToken
+  ) return false;
+  if (!/(?:pathname|url\.pathname)/.test(node.left.getText())) return false;
+  let current: ts.Node = node;
+  while (current.parent) {
+    const parent = current.parent;
+    if (t.isParenthesizedExpression(parent) ||
+      (t.isPrefixUnaryExpression(parent) && parent.operator === t.SyntaxKind.ExclamationToken) ||
+      (t.isBinaryExpression(parent) &&
+        (parent.operatorToken.kind === t.SyntaxKind.AmpersandAmpersandToken ||
+          parent.operatorToken.kind === t.SyntaxKind.BarBarToken))) {
+      current = parent;
+      continue;
+    }
+    if (t.isIfStatement(parent) && parent.expression === current) return true;
+    if (t.isConditionalExpression(parent) && parent.condition === current) {
+      return hasDispatchAction(parent.whenTrue) || hasDispatchAction(parent.whenFalse);
+    }
+    return false;
+  }
+  return false;
+}
+
 /** What a `replaces` text means in the source. A text that looks like a package name needs no row. */
 const DETECTORS: Readonly<Record<string, Detector>> = {
   'own session stores': (scan) =>
@@ -1490,7 +1571,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   }),
   'ai (Vercel AI SDK)': packages(['ai']),
   'presidio clients': httpCalls(/presidio/i),
-  'hand-written tsvector columns and GIN indexes': strings(/\b(?:tsvector|to_tsvector|plainto_tsquery|websearch_to_tsquery|gin_trgm_ops)\b/i),
+  'hand-written tsvector columns and GIN indexes': nodes(isTsvectorSqlOrSchema),
   'custom SQLite FTS5 tables and triggers': strings(/\bUSING\s+fts5\b|\bfts5\s*\(/i),
   'ts_rank/bm25 query builders': strings(/\b(?:ts_rank(?:_cd)?|bm25)\s*\(/i),
   'hand-written pgTable / sqliteTable copies': (scan) => {
@@ -1608,9 +1689,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
   'custom manifest.json / favicon generators': nodes((node) =>
     /manifest\.json|favicon\.ico/i.test(stringText(node) ?? '') &&
     /(?:writeFile|Response\.json)/.test(node.getSourceFile().text)),
-  'custom bootstrap config file readers and writers': nodes((node) =>
-    /(?:bootstrap|infra).*config/i.test(surroundingFunction(node)) &&
-    /(?:readFile|writeFile)/.test(callee(node) ?? '')),
+  'custom bootstrap config file readers and writers': nodes(isBootstrapConfigFileIo),
   'saved settings in a file or on a volume': strings(/\b(?:bootstrap|settings)\.json\b/i),
   'hand-rolled mock OIDC servers': nodes((node) =>
     TEST_PATH_RE.test(node.getSourceFile().fileName) &&
@@ -1626,10 +1705,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     getTs().isPropertyAssignment(node) &&
     /^(?:headers|poweredByHeader|images|reactStrictMode)$/.test(node.name.getText()) &&
     !node.getSourceFile().text.includes('@agent-fabric/core/next/config')),
-  'hand-written pathname matching': nodes((node) =>
-    /(?:^|\/)(?:app\/.*\/route|pages\/api\/.*|server|router)\.[cm]?[jt]sx?$/.test(node.getSourceFile().fileName) &&
-    getTs().isBinaryExpression(node) &&
-    /(?:pathname|url\.pathname)/.test(node.left.getText())),
+  'hand-written pathname matching': nodes(isPathnameDispatch),
   'custom request validation wrappers': nodes((node) =>
     /(?:parse|validate)(?:Body|Query|Request)/i.test(surroundingFunction(node)) &&
     /\.safeParse$/.test(callee(node) ?? '')),
