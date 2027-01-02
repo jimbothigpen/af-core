@@ -1375,8 +1375,8 @@ describe('OpenAILLM generateText thinkingLevel', () => {
 
     await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
     expect(capturedBodies).toHaveLength(1);
-    expect(capturedBodies[0].reasoning_effort).toBe('low');
-    expect(capturedBodies[0].chat_template_kwargs).toBeUndefined();
+    expect(capturedBodies[0]?.reasoning_effort).toBe('low');
+    expect(capturedBodies[0]?.chat_template_kwargs).toBeUndefined();
   });
 
   it('sends thinkingLevel from getThinkingLevel in generateText request', async () => {
@@ -1391,8 +1391,8 @@ describe('OpenAILLM generateText thinkingLevel', () => {
 
     await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
     expect(capturedBodies).toHaveLength(1);
-    expect(capturedBodies[0].reasoning_effort).toBe('low');
-    expect(capturedBodies[0].chat_template_kwargs).toBeUndefined();
+    expect(capturedBodies[0]?.reasoning_effort).toBe('low');
+    expect(capturedBodies[0]?.chat_template_kwargs).toBeUndefined();
   });
 
   it('defaults to off (reasoning_effort none and enable_thinking false) when unset', async () => {
@@ -1407,8 +1407,8 @@ describe('OpenAILLM generateText thinkingLevel', () => {
 
     await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
     expect(capturedBodies).toHaveLength(1);
-    expect(capturedBodies[0].reasoning_effort).toBe('none');
-    expect(capturedBodies[0].chat_template_kwargs).toEqual({
+    expect(capturedBodies[0]?.reasoning_effort).toBe('none');
+    expect(capturedBodies[0]?.chat_template_kwargs).toEqual({
       enable_thinking: false,
     });
   });
@@ -1425,8 +1425,8 @@ describe('OpenAILLM generateText thinkingLevel', () => {
 
     await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
     expect(capturedBodies).toHaveLength(1);
-    expect(capturedBodies[0].reasoning_effort).toBe('none');
-    expect(capturedBodies[0].chat_template_kwargs).toEqual({
+    expect(capturedBodies[0]?.reasoning_effort).toBe('none');
+    expect(capturedBodies[0]?.chat_template_kwargs).toEqual({
       enable_thinking: false,
     });
   });
@@ -1447,8 +1447,8 @@ describe('OpenAILLM generateText thinkingLevel', () => {
     });
     expect(result.content).toBe('ok');
     expect(capturedBodies).toHaveLength(2);
-    expect(capturedBodies[0].reasoning_effort).toBe('low');
-    expect(capturedBodies[1].reasoning_effort).toBeUndefined();
-    expect(capturedBodies[1].chat_template_kwargs).toBeUndefined();
+    expect(capturedBodies[0]?.reasoning_effort).toBe('low');
+    expect(capturedBodies[1]?.reasoning_effort).toBeUndefined();
+    expect(capturedBodies[1]?.chat_template_kwargs).toBeUndefined();
   });
 });
