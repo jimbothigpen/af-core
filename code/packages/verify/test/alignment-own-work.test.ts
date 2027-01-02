@@ -1,0 +1,109 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { catalogue } from '@agent-fabric/core/contract';
+import { checkAlignment } from '../src/alignment.js';
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+/** Files of one service that the `replaces` text reports. */
+function found(replaces: string, files: Record<string, string>): string[] {
+  const dir = mkdtempSync(join(tmpdir(), 'alignment-own-work-'));
+  dirs.push(dir);
+  for (const [file, text] of Object.entries({ 'package.json': '{"name":"af-example"}', ...files })) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  }
+  const entry = catalogue.find((item) => item.replaces.includes(replaces))!;
+  return checkAlignment(dir, [entry]).entries[0]!.own
+    .filter((item) => item.replaces === replaces).map((item) => item.file).sort();
+}
+
+describe('URL search state', () => {
+  const rule = 'ad-hoc URLSearchParams search state';
+
+  it('is not a URLSearchParams that builds a request or a redirect', () => {
+    expect(found(rule, {
+      'src/empty.tsx': 'export function Empty() { return <a href={`/x?${new URLSearchParams()}`} />; }',
+      'src/request.tsx': 'export function load(q: string) { const p = new URLSearchParams({ q }); return fetch(`/api/items?${p}`); }',
+      'src/redirect.jsx': 'export function toLogin(router, next) { router.push(`/login?${new URLSearchParams({ next })}`); }',
+    })).toEqual([]);
+  });
+
+  it('is search parameters that the component writes to the URL', () => {
+    expect(found(rule, {
+      'src/literal.tsx': 'export function Search({ router }: any) { const set = (v: string) => { const p = new URLSearchParams(); p.set("q", v); router.replace(`?${p}`); }; return <input onChange={(e) => set(e.target.value)} />; }',
+      'src/current.tsx': 'export function Filter({ router, searchParams }: any) { const set = (k: string, v: string) => { const p = new URLSearchParams(searchParams.toString()); p.set(k, v); router.push(`?${p}`); }; return <button onClick={() => set("a", "b")} />; }',
+      'src/history.jsx': 'export function apply(term) { const p = new URLSearchParams({ search: term }); window.history.replaceState(null, "", `?${p}`); }',
+    })).toEqual(['src/current.tsx', 'src/history.jsx', 'src/literal.tsx']);
+  });
+});
+
+describe('setInterval task loop', () => {
+  const rule = 'custom setInterval task loops';
+
+  it('is not a timer or a poll', () => {
+    expect(found(rule, {
+      'src/clock.tsx': '"use client";\nexport function Clock({ tick }: any) { useEffect(() => { const id = setInterval(tick, 1000); return () => clearInterval(id); }, [tick]); return null; }',
+      'src/poll.tsx': 'export function Tasks({ fetchTasks }: any) { useEffect(() => { setInterval(() => fetchTasks(), 5000); }, []); return null; }',
+      'src/heartbeat.ts': 'export function start(res: any) { setInterval(() => res.write(": ping\\n\\n"), 15000); }',
+      'src/sweep.ts': 'const seen = new Map<string, number>(); setInterval(() => seen.clear(), 60000);',
+    })).toEqual([]);
+  });
+
+  it('is a timer that claims or runs stored tasks', () => {
+    expect(found(rule, {
+      'src/claim.ts': 'export function start(store: any) { setInterval(async () => { const job = await store.claimNextJob(); if (job) await job.run(); }, 1000); }',
+      'src/named.ts': 'async function tick() { await db.query("SELECT * FROM jobs WHERE status = \'queued\' FOR UPDATE SKIP LOCKED"); }\nsetInterval(tick, 1000);',
+      'src/method.ts': 'export class Worker { start() { setInterval(() => void this.tick(), 1000); } async tick() { await this.runDueTasks(); } }',
+      'src/update.ts': 'setInterval(() => db.query("UPDATE tasks SET state = \'running\' WHERE state = \'pending\' RETURNING *"), 500);',
+      'src/loop.ts': 'setInterval(async () => { for (const task of await repo.pending()) await handle(task); }, 500);',
+    })).toEqual(['src/claim.ts', 'src/loop.ts', 'src/method.ts', 'src/named.ts', 'src/update.ts']);
+  });
+});
+
+describe('mutation logging', () => {
+  const rule = 'ad-hoc mutation logging';
+
+  it('is not any insert in a function about an audit', () => {
+    expect(found(rule, {
+      'src/tree.ts': 'export function auditDependencies(names: string[]) { const seen = new Tree(); for (const n of names) seen.insert(n); return seen; }',
+      'src/report.ts': 'export async function runSecurityAudit() { await db.insert(scanResults).values({ score: 1 }); }',
+    })).toEqual([]);
+  });
+
+  it('is an insert of audit rows', () => {
+    expect(found(rule, {
+      'src/drizzle.ts': 'export async function writeAudit(row: any) { await db.insert(auditLogs).values(row); }',
+      'src/supabase.ts': 'export async function audit(row: any) { await client.from("audit_log").insert(row); }',
+      'src/shape.ts': 'export async function auditChange(actorId: string) { await db.insert(events).values({ actorId, action: "delete" }); }',
+    })).toEqual(['src/drizzle.ts', 'src/shape.ts', 'src/supabase.ts']);
+  });
+});
+
+describe('API key table', () => {
+  const rule = 'custom API key tables';
+
+  it('is not a text that mentions api_keys', () => {
+    expect(found(rule, {
+      'src/log.ts': 'export const warn = () => console.warn("could not read api_keys");',
+      'src/i18n.ts': 'export const key = "settings.api_keys.title";',
+      'src/path.ts': 'export const load = () => fetch("/api/api_keys");',
+      'src/prose.ts': 'export const help = "Update your api_keys on this page";',
+    })).toEqual([]);
+  });
+
+  it('is a table definition or a statement on the table', () => {
+    expect(found(rule, {
+      'src/pg.ts': 'export const keys = pgTable("api_keys", {});',
+      'src/create.ts': 'db.exec(`CREATE TABLE IF NOT EXISTS api_keys (id text)`);',
+      'src/select.ts': 'export const q = "SELECT * FROM public.api_keys WHERE id = $1";',
+      'src/update.ts': 'export const q = "UPDATE api_keys SET revoked = true";',
+      'src/joined.ts': 'export const q = "SELECT id " + "FROM api_keys";',
+      'src/constant.ts': 'const TABLE = "api_keys";\nexport const q = (db: any) => db.query(`DELETE FROM ${TABLE}`);',
+      'src/builder.ts': 'export const all = (db: any) => db.from("api_keys").select();',
+    })).toEqual(['src/builder.ts', 'src/constant.ts', 'src/create.ts', 'src/joined.ts', 'src/pg.ts', 'src/select.ts', 'src/update.ts']);
+  });
+});
