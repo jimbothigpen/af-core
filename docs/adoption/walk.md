@@ -18,7 +18,7 @@ npm run build
 af-verify --only walk --local .
 ```
 
-`--local` starts `next start` (or the [own start program](#a-service-with-its-own-start-program)) with its own `DATA_DIR`, `AF_TEST_ALLOW_LOCAL_STATE=true` (so that SQLite and local blobs work there, see [upgrade](upgrade-no-persistent-disk.md)), a first admin from `LOCAL_ADMIN_*`, and `OUTBOUND_ALLOWED_HOSTS` set to the fake server. Of your environment only `PATH`, `HOME`, `DB_BACKEND` and `DATABASE_URL` reach the service. With `DATABASE_URL`, give it an empty database made for this run: the walk writes to it and leaves it that way.
+`--local` starts `next start` (or the [own start program](#a-service-with-its-own-start-program)) with its own `DATA_DIR`, a first admin from `LOCAL_ADMIN_*`, and `OUTBOUND_ALLOWED_HOSTS` set to the fake server. Of your environment only `PATH`, `HOME`, `DB_BACKEND` and `DATABASE_URL` reach the service. With `DATABASE_URL`, give it an empty database made for this run: the walk writes to it and leaves it that way.
 
 ### A service with its own start program
 

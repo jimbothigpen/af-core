@@ -21,6 +21,8 @@ export interface SettingsPanelProps {
   scopes?: readonly ApiKeyScopeOption[];
   /** No model is chosen for the service's agent yet. */
   noModel?: boolean;
+  /** Local state in production, for example SQLite data lost with the container. */
+  warning?: string;
 }
 
 export function SettingsPanel({
@@ -32,6 +34,7 @@ export function SettingsPanel({
   authMethod,
   scopes = [],
   noModel = false,
+  warning,
 }: SettingsPanelProps) {
   const audit = useMemo(() => auditApi(), []);
   const label = userLabel(user);
@@ -61,6 +64,7 @@ export function SettingsPanel({
       description={`Runtime configuration and account management for ${service} (v${version}).${
         noModel ? ' No model is set yet: add a provider under Providers, then choose it under Models.' : ''
       }`}
+      warning={warning}
       sections={sections}
     />
   );

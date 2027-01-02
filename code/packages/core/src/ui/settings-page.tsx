@@ -231,6 +231,8 @@ export interface SettingsPageProps {
   sections: readonly SettingsSection[];
   title?: ReactNode;
   description?: ReactNode;
+  /** A warning shown above the sections, for example local state in production. */
+  warning?: ReactNode;
   queryParam?: string;
   emptyTitle?: ReactNode;
   emptyDescription?: ReactNode;
@@ -253,6 +255,7 @@ export function SettingsPage({
   sections,
   title = 'Settings',
   description,
+  warning,
   queryParam = 'section',
   emptyTitle = 'No settings available',
   emptyDescription,
@@ -287,6 +290,12 @@ export function SettingsPage({
     <PageLayout className={className}>
       <div data-component="settings-page" className="space-y-6">
         <PageHeader title={title} description={description} />
+
+        {warning ? (
+          <p data-component="settings-warning" role="alert" className="rounded-af bg-af-status-warning/15 px-3 py-2 text-sm text-af-status-warning">
+            {warning}
+          </p>
+        ) : null}
 
         {!activeSection ? (
           <EmptyState title={emptyTitle} description={emptyDescription} />

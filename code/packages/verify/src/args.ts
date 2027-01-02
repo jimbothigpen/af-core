@@ -67,7 +67,7 @@ repoRoot?: string;
 
 export const ALL_CHECK_NAMES = ['tsc', 'eslint', 'test', 'build', 'scrub', 'tool-prefix', 'supplied', 'oidc-roles', 'settings-sections', 'model-roles', 'agent-surfaces', 'local-state', 'http', 'mcp-events'] as const;
 /** Opt-in checks, excluded from the default gate until their service swaps land. */
-export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db', 'walk'] as const;
+export const OPT_IN_CHECK_NAMES = ['adapters', 'ui', 'shell', 'contract', 'alignment', 'repo', 'db', 'walk', 'standalone'] as const;
 export const CHECK_NAMES = [...ALL_CHECK_NAMES, ...OPT_IN_CHECK_NAMES] as const;
 
 function parseCommaSet(value: string | undefined): Set<string> | undefined {
@@ -346,7 +346,7 @@ export function usage(): string {
     '  --fake-host <name>     With --only walk: name under which the service reaches this machine.',
     '  --skip <names>         Comma-separated checks to skip (tsc,eslint,test,build,scrub,tool-prefix,supplied,oidc-roles,settings-sections,model-roles,agent-surfaces,local-state,http,mcp-events,ui,contract,repo).',
     '  --only <names>         Only run these checks (overrides --skip).',
-    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db, walk).',
+    '  --checks <names>       Enable opt-in checks (adapters, ui, shell, contract, alignment, repo, db, walk, standalone).',
     '  --strict-adapters      Fail adapters check on R01-R25 copy findings instead of warning (default).',
     '  --mode <mode>          Service layout mode (auto, next, single-package, non-next).',
     '  --strict-ui-tokens     Fail ui check on raw Tailwind color or arbitrary size classes (default).',

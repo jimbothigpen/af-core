@@ -38,6 +38,7 @@ import { runGalleryCommand } from './gallery.js';
 import { repoCheck } from './repo.js';
 import { runShellReferenceCommand, shellCheck } from './shell.js';
 import { reportUnusedCoreParts, uiCheck } from './ui.js';
+import { standaloneCheck } from './standalone.js';
 import { walkCheck } from './walk.js';
 
 interface NamedCheck {
@@ -203,6 +204,11 @@ function buildChecks(options: ReturnType<typeof parseArgs>['options']): NamedChe
         api: options.api,
       }),
     });
+  }
+
+  // Opt-in: starts the built service with no PostgreSQL, Redis or peer.
+  if (options.checks.has('standalone') || options.only?.has('standalone')) {
+    checks.push({ name: 'standalone', check: standaloneCheck({ dir }) });
   }
 
   if (options.url) {

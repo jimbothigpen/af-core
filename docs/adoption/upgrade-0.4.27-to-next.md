@@ -1,6 +1,6 @@
 # Upgrading from 0.4.27 to the next release
 
-The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role, and `local-state` is stricter; both are Breaking (see step 11). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9).
+The next release adds a built-in data agent beside the settings agent, behind one Assistant for every signed-in person. A service declares its tools, its knowledge and its model settings; core mounts the rest. A new default check, `agent-surfaces`, fails a service with a web interface that does not serve the agents. A second, `model-roles`, fails every service on core that does not offer every standard model role and is Breaking (see step 11). `local-state` now rejects only Dockerfile `VOLUME` declarations; production supports local storage (see step 1). For a service that runs `af-verify --alignment`, `alignment.noPlace` is limited to an allow-list, also Breaking (see step 10). Two library changes are also Breaking: `scrubPii` now passes text through when `pii_guard` has no model (see step 8), and `createReranker` accepts `/rerank` models only (see step 9).
 
 The example is `code/template`: `src/lib/assistant.ts`, `src/lib/examples.ts`, `src/lib/models.ts` and the routes under `src/app`.
 
@@ -8,7 +8,13 @@ Follow the steps in order.
 
 ## 1. Update the packages
 
-Install `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` at the same version, the next release. The `supplied` check fails on different versions.
+Install `@agent-fabric/core`, `@agent-fabric/models` and `@agent-fabric/verify` at the same version, 0.4.28. The `supplied` check fails on different versions.
+
+Production now supports SQLite and local blobs without a required volume. PostgreSQL and Redis are optional for a single replica; HA requires both. To keep local files across container replacement, optionally mount `${DATA_DIR}/data` (or the working directory's `data` directory when `DATA_DIR` is unset). Without a mount, local data is ephemeral. S3 remains optional.
+
+Remove service-owned production SQLite/local-blob guards and startup checks that require PostgreSQL solely because `NODE_ENV=production`. Remove imports and calls of `assertProductionDatabase()`; it is no longer exported by `@agent-fabric/core/db`. Updating the dependency does not remove guards copied into service code. Keep production secret checks and HA topology checks.
+
+`AF_TEST_ALLOW_LOCAL_STATE` and its `_FILE` form are ignored; remove them from tests and deployments. `/api/ready` no longer reports `testLocalStateAllowed`; update readiness assertions. See the [storage upgrade checklist](./upgrade-no-persistent-disk.md) and run the [standalone check](./standalone.md).
 
 Run core migrations before the first request. The agents keep pending actions in `af_agent_decisions`. Services that pick core migrations by id must include `0011_agent_decisions`.
 
@@ -486,7 +492,7 @@ A `.github/workflows/ci.yml` at a repository root without `package.json` must ex
 | `repo`, rule 9 (`--strict-repo`) | stricter | a protocol route that imports a core handler without using it, or answers one of its request methods itself. Handlers of `createServiceAgents` are accepted, directly or through a local module. |
 | `settings-sections`, `modelRoles` | unchanged | a missing Models section or `/api/model-roles` route. |
 | `model-roles` | **Breaking**: new, runs by default | a standard model role that is not declared. See below. |
-| `local-state` | **Breaking**: stricter | a `VOLUME` line in a Dockerfile, or a file that sets or passes through `AF_TEST_ALLOW_LOCAL_STATE`. See below. |
+| `local-state` | simplified | a `VOLUME` declaration in a Dockerfile only; the old `AF_TEST_ALLOW_LOCAL_STATE` flag is not checked. See below. |
 
 ### Breaking: `model-roles` requires every standard model role
 
@@ -498,9 +504,9 @@ Every service that depends on `@agent-fabric/core` (also in `peerDependencies`),
 
 To leave a role out, get the operator's approval and add it to `modelRoles.exceptions` (`id`, `reason`, `approvedBy`) in `af-verify.json`.
 
-### Breaking: `local-state` reads more files
+### `local-state` rejects Dockerfile `VOLUME` only
 
-The check now also fails when one of these sets or passes through `AF_TEST_ALLOW_LOCAL_STATE` (or `_FILE`): `.env`, `.env.*`, `*.sh`, `.github/workflows/`, a compose `environment:` list entry, or a container run flag (`-e`, `--env`). Remove the setting; there are no exceptions. A file or `grep` guard that only mentions the name no longer fails. With `--repo-root`, `local-state` and `scrub` scan the repository root too. See [no persistent disk](./upgrade-no-persistent-disk.md).
+The default check rejects Dockerfile `VOLUME` declarations, with no exceptions. It no longer scans settings or container run flags for `AF_TEST_ALLOW_LOCAL_STATE` (or `_FILE`); that old flag is ignored by core. Optional deployment mounts are allowed to retain local SQLite and blobs. With `--repo-root`, `local-state` and `scrub` scan the repository root too. See [optional persistent disk](./upgrade-no-persistent-disk.md).
 
 ### Switching off the web interface
 

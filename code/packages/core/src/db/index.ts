@@ -1,5 +1,4 @@
 export {
-  assertProductionDatabase,
   borrowDbClient,
   createDbClient,
   createDbSingleton,

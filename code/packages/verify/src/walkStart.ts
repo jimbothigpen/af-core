@@ -1,8 +1,10 @@
 /** How `--local` starts the walked service: `next start`, or `walk.start` of af-verify.json. */
 
 import type { ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer, type AddressInfo } from 'node:net';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /** The program file of `walk.start`, or undefined without that entry. */
@@ -60,4 +62,47 @@ export function watchOutput(child: ChildProcess): (reason: string) => Promise<Er
     const lines = output.replace(/\u001b\[[0-9;]*m/g, '').split('\n').map((line) => line.trimEnd()).filter(Boolean);
     return new Error(`${NOT_READY} ${reason}\n${lines.slice(-10).join('\n') || '(no output)'}`);
   };
+}
+
+export function freePort(): Promise<number> {
+  return new Promise((done, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      server.close(() => done(port));
+    });
+  });
+}
+
+export const localBase = (port: number) => `http://127.0.0.1:${port}`;
+
+/**
+ * Settings of a locally started service: only what it needs, so that no database,
+ * cache, model or provider of this shell is reached.
+ */
+export function localServiceEnv(port: number, dataDir: string): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    NODE_ENV: 'production',
+    // SQLite and local blobs in its temporary DATA_DIR; no test switch is needed.
+    PORT: String(port),
+    HOSTNAME: '127.0.0.1',
+    PUBLIC_URL: localBase(port),
+    AF_TEMPLATE_AUTH_COOKIE_SECURE: 'false',
+    AUTH_SESSION_SECRET: randomBytes(32).toString('hex'),
+    APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    DATA_DIR: dataDir,
+  };
+}
+
+/** Ends the started service: SIGTERM, and SIGKILL after 5 s. */
+export async function stopService(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((done) => child.once('exit', () => done()));
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+  await exited;
+  clearTimeout(timer);
 }

@@ -83,6 +83,18 @@ afterEach(() => {
 });
 
 describe('SettingsPage', () => {
+  it('shows a local-state warning above the sections', () => {
+    const warning = 'SQLite data is ephemeral; mount a volume to retain it.';
+    const container = mount(<SettingsPage sections={makeSections()} warning={warning} />);
+    expect(container.querySelector('[data-component="settings-warning"]')?.textContent).toBe(warning);
+    expect(container.querySelector('[data-component="settings-warning"]')?.getAttribute('role')).toBe('alert');
+  });
+
+  it('omits the warning when none is supplied', () => {
+    const container = mount(<SettingsPage sections={makeSections()} />);
+    expect(container.querySelector('[data-component="settings-warning"]')).toBeNull();
+  });
+
   it('opens the requested section directly from ?section=id query parameter', () => {
     window.history.replaceState(null, '', '/settings?section=security');
 

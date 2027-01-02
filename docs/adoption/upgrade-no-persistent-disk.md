@@ -1,31 +1,23 @@
-# Upgrade: no persistent disk (breaking)
+# Upgrade: optional persistent disk in 0.4.28
 
-Services must not need a persistent disk. With `NODE_ENV=production`:
+Production supports SQLite and local blob storage, including with `NODE_ENV=production`. A service needs no required volume: without an external database or object store, local files live in the container and are lost when it is replaced unless the deployment mounts persistent storage.
 
-- SQLite is refused. `createDbClient` throws and names `DATABASE_URL`.
-- Local blob storage is refused at first use. Every operation of `LocalStorageProvider` throws and names the S3 setting, and its `healthCheck` answers `ok: false`. A service that stores no blobs starts as before.
-- `af-verify` fails on a `VOLUME` line in a service Dockerfile (check `local-state`, runs by default).
+- SQLite uses `${DATA_DIR}/data/db.sqlite`; local blobs use `${DATA_DIR}/data/blobs`. Without `DATA_DIR`, these paths are under `process.cwd()/data`.
+- To keep local files across container replacement, optionally mount persistent storage at `${DATA_DIR}/data` (or `data` under the working directory when `DATA_DIR` is unset). Ensure the mount covers the `data` subdirectory.
+- PostgreSQL and Redis are optional for a single replica. HA (`HA_MODE`, or `REPLICAS` above 1) requires both PostgreSQL and Redis. S3 is optional; configure shared blob storage when replicas need the same blobs.
+- `af-verify` runs `local-state` by default and rejects Dockerfile `VOLUME` declarations only. Deployment-level optional mounts are allowed; the old test flag is not checked.
 
-SQLite and local blobs stay for development and tests.
+## Checklist, for each service upgrading to 0.4.28
 
-## Checklist, for each service
-
-1. Set `NODE_ENV=production` in every deployment.
-2. Set `DATABASE_URL` (or `DATABASE_URL_FILE`, or the `DB_HOST` settings) to PostgreSQL. Remove `DB_BACKEND=sqlite`.
-3. Move the rows of an existing SQLite database to PostgreSQL first. Core has no tool that copies them.
-4. Where the service stores blobs, set `S3_ENABLED=true`, `S3_ENDPOINT`, `S3_BUCKET` and the credentials. Copy the files under `${DATA_DIR}/data/blobs` to the bucket, with the same keys.
-5. Import a `bootstrap.json` from an earlier release before its volume goes away. See [infra-settings](infra-settings.md).
-6. Call `assertProductionDatabase()` of `@agent-fabric/core/db` at start (as the template's `src/instrumentation.ts` does), so that a service without PostgreSQL does not start. Without the call it fails when it first opens the database.
-7. Remove `VOLUME` and `DATA_DIR` from the Dockerfile, and the service's data volume from the compose file or service spec. Keep the volume of the PostgreSQL container.
-8. Remove the old volume only after steps 3 to 5 are checked.
+1. Keep `NODE_ENV=production` and the required production authentication and encryption secrets. Local storage does not disable those checks.
+2. Remove service-owned production SQLite/local-blob guards, including startup checks that require `DATABASE_URL` solely because `NODE_ENV=production`. Updating core alone cannot remove those guards from a service.
+3. Remove imports and calls of `assertProductionDatabase()` from `@agent-fabric/core/db`; that API is removed. Keep `assertHaTopology` for HA checks, passing both database and cache backends.
+4. Choose local or external storage. For SQLite, leave PostgreSQL settings unset or use `DB_BACKEND=sqlite` without conflicting PostgreSQL settings. Keep existing PostgreSQL and S3 settings if using those backends; no data migration is required merely to upgrade.
+5. For persistent local data, set `DATA_DIR` if needed and add an optional deployment mount at `${DATA_DIR}/data`. Without a mount, accept ephemeral data. Do not add a Dockerfile `VOLUME` declaration.
+6. Before removing or changing an existing mount, back up the database and blobs and import any legacy `bootstrap.json` that is still needed; see [infra-settings](infra-settings.md). Moving between backends requires migrating existing rows and blob keys; core has no tool to copy SQLite rows to PostgreSQL.
+7. Remove `AF_TEST_ALLOW_LOCAL_STATE` and its `_FILE` form from deployment and test settings: the old flag is ignored and no longer enables anything. Remove readiness assertions for `testLocalStateAllowed`; `/api/ready` no longer reports it.
+8. Build and run `af-verify --only standalone .` and `af-verify --only local-state .`. See [standalone](standalone.md) for services that still require an unconfigured backend at startup.
 
 ## Tests that run with `NODE_ENV=production`
 
-`AF_TEST_ALLOW_LOCAL_STATE=true` allows SQLite and local blobs. It is for tests only:
-
-- `af-verify --only walk --local` sets it, so a walk needs no PostgreSQL.
-- A test that starts the built service on SQLite sets it in that process.
-- The service warns at start, and `/api/ready` answers with `testLocalStateAllowed: true` while it is set.
-- `af-verify` fails when a Dockerfile, compose file, service spec (YAML, JSON, TOML, HCL) or env example sets it. Test directories and `.github` are not read.
-
-Never set it in a deployment.
+SQLite and local blobs work without a test-only switch. `af-verify --only walk --local` and the `standalone` check use a temporary `DATA_DIR`; neither needs `AF_TEST_ALLOW_LOCAL_STATE`. Readiness reports configured checks, not a local-state allowance.

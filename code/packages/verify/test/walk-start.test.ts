@@ -72,8 +72,9 @@ describe('walk with its own start program', () => {
     const [first, second] = starts(dir);
     expect(second.pid).not.toBe(first.pid);
     for (const start of [first, second]) {
-      expect(start).toMatchObject({ HOSTNAME: '127.0.0.1', PUBLIC_URL: local.base, NODE_ENV: 'production', local: 'true' });
-      expect(local.base).toBe(`http://127.0.0.1:${start.PORT}`);
+      expect(start).toMatchObject({ HOSTNAME: '127.0.0.1', PUBLIC_URL: local.base, NODE_ENV: 'production' });
+      expect(start.local).toBeUndefined();
+expect(local.base).toBe(`http://127.0.0.1:${start.PORT}`);
     }
   }, 30_000);
 
@@ -81,7 +82,7 @@ describe('walk with its own start program', () => {
     const dir = service(OWN_SERVER);
     const result = await runWalkApi({ dir });
     expect(result.steps.length).toBeGreaterThan(0);
-    expect(starts(dir)).toEqual([expect.objectContaining({ HOSTNAME: '127.0.0.1', PORT: expect.any(String), local: 'true' })]);
+    expect(starts(dir)).toEqual([expect.objectContaining({ HOSTNAME: '127.0.0.1', PORT: expect.any(String) })]);
   }, 60_000);
 
   it.each(Object.entries(forms))('%s: a service that does not get ready shows its last 10 lines', async (_, walk) => {

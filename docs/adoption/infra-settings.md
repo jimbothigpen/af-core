@@ -60,7 +60,7 @@ In production, read database settings from the environment only: the route does 
 
 ## Disk
 
-Core writes nothing to disk for these routes and has no write path to `bootstrap.json` (`saveBootstrapConfig` is removed). A service must not require a persistent disk.
+These routes persist settings through the configured database, which may be SQLite even in production, and have no write path to `bootstrap.json` (`saveBootstrapConfig` is removed). No volume is required. An optional deployment mount at `${DATA_DIR}/data` keeps SQLite and local blobs across container replacement; without one, local files are ephemeral.
 
 ## Steps
 

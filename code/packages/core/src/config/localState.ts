@@ -1,40 +1,45 @@
-import { getEnvBool } from './env.js';
-
 /**
- * The one place that decides whether this process may keep data on its own disk.
- * Production may not: a service must not need a persistent volume.
+ * The one place that describes local state: SQLite and local blob storage.
+ *
+ * Since 0.4.28 a production process may keep its data on local disk. Nothing is
+ * refused; a production process warns once per store that the data is lost with
+ * the container, and that a mounted volume keeps it. The settings page shows the
+ * same warning.
  */
 
-/** Tests only: lets a test run with `NODE_ENV=production` use SQLite and local blobs. */
+/** Deprecated since 0.4.28: SQLite and local blobs are allowed in production. Read for older deployments only. */
 export const LOCAL_STATE_TEST_ENV = 'AF_TEST_ALLOW_LOCAL_STATE';
 
-/** Whether the test switch is set. A value that is no boolean reads as unset; `assertCoreEnv` names it. */
-export function isLocalStateTestSwitchSet(env: NodeJS.ProcessEnv): boolean {
-  try {
-    return getEnvBool(LOCAL_STATE_TEST_ENV, false, env);
-  } catch {
-    return false;
-  }
+const warned = new Set<string>();
+
+export interface LocalStateUse {
+  /** The store on local disk, for example `SQLite`. */
+  state: string;
+  /** What replaces it, for example `set DATABASE_URL to a PostgreSQL database`. */
+  instead: string;
 }
 
-let warned = false;
-
-/** Warns once per process while the test switch is set in production. */
-export function warnLocalStateTestSwitch(env: NodeJS.ProcessEnv): void {
-  if (warned || env.NODE_ENV !== 'production' || !isLocalStateTestSwitchSet(env)) return;
-  warned = true;
-  console.warn(
-    `[af-core] ${LOCAL_STATE_TEST_ENV} is set: SQLite and local blob storage are allowed with NODE_ENV=production. ` +
-      'This is for tests only; data on local disk is lost with the container. Unset it in a deployment.',
+/**
+ * A warning for a production process that keeps `use.state` on local disk, or
+ * undefined elsewhere. It is the text of both the log line and the settings page.
+ */
+export function localStateWarning(env: NodeJS.ProcessEnv, use: LocalStateUse): string | undefined {
+  if (env.NODE_ENV !== 'production') return undefined;
+  return (
+    `[af-core] NODE_ENV=production uses ${use.state}. Data on local disk is lost when the container is replaced: ` +
+    `${use.instead}, or mount a volume on the data directory (${env.DATA_DIR || 'the working directory'}/data).`
   );
 }
 
-/** Throws in production, naming the missing setting in `problem`, unless the test switch is set. */
-export function assertLocalStateAllowed(env: NodeJS.ProcessEnv, problem: string): void {
-  if (env.NODE_ENV !== 'production') return;
-  if (isLocalStateTestSwitchSet(env)) {
-    warnLocalStateTestSwitch(env);
-    return;
-  }
-  throw new Error(`NODE_ENV=production keeps no data on local disk. ${problem}`);
+/** Logs the warning once per process and store; does nothing outside production. */
+export function warnLocalStateInProduction(env: NodeJS.ProcessEnv, use: LocalStateUse): void {
+  const warning = localStateWarning(env, use);
+  if (warning === undefined || warned.has(warning)) return;
+  warned.add(warning);
+  console.warn(warning);
+}
+
+/** For tests: forget which warnings were logged. */
+export function resetLocalStateWarnings(): void {
+  warned.clear();
 }

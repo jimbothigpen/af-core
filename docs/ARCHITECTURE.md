@@ -48,7 +48,7 @@
 ### 2.1 `@agent-fabric/core/db`
 - **Dual-Backend Drizzle Client (`createDbClient`):**
   - Primary: PostgreSQL (`pg.Pool` + optional read replica `DATABASE_READ_URL`, `drizzle-orm/node-postgres`).
-  - Development and tests only, refused with `NODE_ENV=production`: SQLite (`better-sqlite3` at `${DATA_DIR}/data/db.sqlite`, WAL mode, `foreign_keys = ON`, `busy_timeout = 5000`). Never initialized when `DB_BACKEND=postgres` or `DATABASE_URL` is set.
+  - Standalone production, development and tests: SQLite (`better-sqlite3` at `${DATA_DIR}/data/db.sqlite`, WAL mode, `foreign_keys = ON`, `busy_timeout = 5000`). Never initialized when `DB_BACKEND=postgres` or `DATABASE_URL` is set.
 - **Advisory-Locked Boot Migrations (`runAdvisoryMigrations`):**
   - Invoked from Next.js `src/instrumentation.ts` (`register()` when `NEXT_RUNTIME === 'nodejs'`).
   - Uses `pg_advisory_lock(hashtext(lockKey))` on PostgreSQL and a `ran_migrations` table on SQLite.
@@ -56,7 +56,7 @@
   - `app_config`, `users`, `user_sessions`, `api_keys`, `audit_logs` — each includes `tenant_id TEXT NOT NULL DEFAULT 'default'`. `withTenant(db, actor)` pairs the handle with a resolved tenant and provides `apply`/`match` object helpers; services must explicitly use tenant predicates in queries. `setLocalTenant(executor, actor)` sets transaction-local PostgreSQL `app.tenant_id` for service-defined RLS policies. Neither helper installs policies nor automatically scopes queries.
   - `local_users` (migrations `0002_local_users`, `0003_local_user_revocation`) stores service-owned local users with `password_changed_at` and `session_version` columns; revocation uses `session_version` to invalidate existing sessions on password reset/rotate.
 - **HA Topology Guard (`assertHaTopology` / `resolveHaTopology` / `HaTopologyError`):**
-  - `resolveHaTopology(env)` derives `haMode` and `replicas` from `HA_MODE`/`REPLICAS`; `assertHaTopology({ backend, env })` throws `HaTopologyError` when HA is requested but the store is per-process (SQLite) or misconfigured, preventing split-brain.
+  - `resolveHaTopology(env)` derives `haMode` and `replicas` from `HA_MODE`/`REPLICAS`; `assertHaTopology({ backend, cache, env })` requires PostgreSQL and Redis when HA is requested, preventing split-brain. Both backends are optional for a single replica. No volume is required; an optional deployment mount at `${DATA_DIR}/data` retains local files across container replacement.
 
 ### 2.2 `@agent-fabric/core/config` & `@agent-fabric/core/config/schema`
 - **Settings Schema (`@agent-fabric/core/config/schema`):**
@@ -172,7 +172,7 @@
 - `createCache` (Redis-backed JSON cache with `af:` prefix), Redis client/config (`REDIS_URL`, `REDIS_SENTINELS`, `REDIS_ENABLE_CLIENT_KEY_PREFIX`), distributed locks (`lock.ts`), and `createRateLimiter` (Redis-backed or in-memory fallback).
 
 ### 2.12 `@agent-fabric/core/storage`
-- `createBlobStorage` selects `S3StorageProvider` when `S3_ENABLED=true` (throwing when `S3_ENDPOINT` or `S3_BUCKET` is missing unless `onIncompleteS3: 'local'`) or `LocalStorageProvider` (`${DATA_DIR}/data/blobs` with path-traversal guards; development and tests only, every use is refused with `NODE_ENV=production`). `resolveS3StorageConfig` and `testS3Config` resolve and probe S3 configuration.
+- `createBlobStorage` selects `S3StorageProvider` when `S3_ENABLED=true` (throwing when `S3_ENDPOINT` or `S3_BUCKET` is missing unless `onIncompleteS3: 'local'`) or `LocalStorageProvider` (`${DATA_DIR}/data/blobs` with path-traversal guards; supported in production too, ephemeral unless the deployment optionally mounts `${DATA_DIR}/data`). `resolveS3StorageConfig` and `testS3Config` resolve and probe S3 configuration.
 
 ### 2.13 `@agent-fabric/core/otel`
 - Fail-open OTLP/HTTP JSON span export (`exportSpansFailOpen`, `withTelemetrySpan`, `getTelemetryConfig`, `newTraceId`, `newSpanId`) configured via `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`, with automatic sensitive-attribute redaction.
