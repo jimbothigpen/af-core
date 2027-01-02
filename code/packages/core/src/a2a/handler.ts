@@ -413,16 +413,71 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
       return publicError(err, { logger });
     }
 
+    async function runAuthorize(info: {
+      method: string;
+      skillId?: string;
+      tenantId?: string;
+    }): Promise<{ ok: true; auth: A2aAuthContext } | { ok: false; response: Response }> {
+      try {
+        const authResult = await options.authorize(request, info);
+        if (authResult === null) {
+          return {
+            ok: false,
+            response: json(
+              { error: 'unauthorized', message: 'Authentication required' },
+              { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
+            ),
+          };
+        }
+        if ('allow' in authResult) {
+          if (!authResult.allow) {
+            const status = authResult.status ?? 403;
+            if (status === 401) {
+              return {
+                ok: false,
+                response: json(
+                  { error: authResult.code ?? 'unauthorized', message: authResult.message ?? 'Authentication required' },
+                  { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
+                ),
+              };
+            }
+            return {
+              ok: false,
+              response: apiError(403, authResult.code ?? 'forbidden', authResult.message ?? 'Forbidden'),
+            };
+          }
+          return { ok: true, auth: authResult.context ?? {} };
+        }
+        return { ok: true, auth: authResult };
+      } catch (err) {
+        if (isPublicError(err)) {
+          return { ok: false, response: publicError(err, { logger }) };
+        }
+        logger.error('A2A authorize failed', { error: err instanceof Error ? err.message : String(err) });
+        return {
+          ok: false,
+          response: json(
+            { error: 'authentication_unavailable', message: 'Authorization check failed' },
+            { status: 503, headers: { 'Retry-After': '5' } },
+          ),
+        };
+      }
+    }
+
     let parsedBody: unknown;
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
       parsedBody = JSON.parse(text);
     } catch {
+      const authCheck = await runAuthorize({ method: '' });
+      if (!authCheck.ok) return authCheck.response;
       return jsonRpcError(null, A2A_JSONRPC_ERROR_CODES.PARSE_ERROR, 'Parse error', 400);
     }
 
     const rpcCheck = jsonRpcRequestSchema.safeParse(parsedBody);
     if (!rpcCheck.success) {
+      const authCheck = await runAuthorize({ method: '' });
+      if (!authCheck.ok) return authCheck.response;
       const candidateId =
         parsedBody &&
         typeof parsedBody === 'object' &&
@@ -443,44 +498,13 @@ export function createA2aHandler(options: A2aHandlerOptions): A2aHandler {
         ? (params as { tenant: string }).tenant
         : undefined;
 
-    let auth: A2aAuthContext;
-    try {
-      const authResult = await options.authorize(request, {
-        method,
-        ...(skillId ? { skillId } : {}),
-        ...(paramTenant ? { tenantId: paramTenant } : {}),
-      });
-      if (authResult === null) {
-        return json(
-          { error: 'unauthorized', message: 'Authentication required' },
-          { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
-        );
-      }
-      if ('allow' in authResult) {
-        if (!authResult.allow) {
-          const status = authResult.status ?? 403;
-          if (status === 401) {
-            return json(
-              { error: authResult.code ?? 'unauthorized', message: authResult.message ?? 'Authentication required' },
-              { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
-            );
-          }
-          return apiError(403, authResult.code ?? 'forbidden', authResult.message ?? 'Forbidden');
-        }
-        auth = authResult.context ?? {};
-      } else {
-        auth = authResult;
-      }
-    } catch (err) {
-      if (isPublicError(err)) {
-        return publicError(err, { logger });
-      }
-      logger.error('A2A authorize failed', { error: err instanceof Error ? err.message : String(err) });
-      return json(
-        { error: 'authentication_unavailable', message: 'Authorization check failed' },
-        { status: 503, headers: { 'Retry-After': '5' } },
-      );
-    }
+    const authCheck = await runAuthorize({
+      method,
+      ...(skillId ? { skillId } : {}),
+      ...(paramTenant ? { tenantId: paramTenant } : {}),
+    });
+    if (!authCheck.ok) return authCheck.response;
+    const auth = authCheck.auth;
 
     const authTenant = auth.tenantId ? normalizeTenantId(auth.tenantId) : undefined;
     if (authTenant && paramTenant && normalizeTenantId(paramTenant) !== authTenant) {
