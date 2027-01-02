@@ -7,9 +7,17 @@ import { standaloneCheck } from '../src/standalone.js';
 
 const run = { cwd: '.', timeoutMs: 20_000, verbose: false };
 const made: string[] = [];
+const grandchildren: number[] = [];
 afterEach(() => {
   vi.unstubAllEnvs();
   made.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  for (const pid of grandchildren.splice(0)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
 });
 
 /** Notes its settings in env.json; `/api/ready` answers `status` and `body`. */
@@ -30,6 +38,32 @@ const NEEDS_POSTGRES = server('process.env.DATABASE_URL ? 200 : 503', "{ status:
 const DEGRADED = server('200', "{ status: 'degraded' }");
 const BROKEN = `console.error('REDIS_URL is required'); process.exitCode = 1;`;
 
+/** Spawns a child that stays alive and does not forward signals, and records its pid. */
+const SPAWNS_GRANDCHILD = `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+writeFileSync('grandchild.pid', String(child.pid));
+createServer((req, res) => {
+  res.statusCode = req.url === '/api/ready' ? 200 : 404;
+  res.end(JSON.stringify({ status: 'ready' }));
+}).listen(Number(process.env.PORT), process.env.HOSTNAME);
+`;
+
+/** Spawns a child that ignores SIGTERM, so only the kill after the timeout ends it. */
+const SPAWNS_STUBBORN_GRANDCHILD = `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'ignore' });
+writeFileSync('grandchild.pid', String(child.pid));
+createServer((req, res) => {
+  res.statusCode = req.url === '/api/ready' ? 200 : 404;
+  res.end(JSON.stringify({ status: 'ready' }));
+}).listen(Number(process.env.PORT), process.env.HOSTNAME);
+`;
+
 function service(program: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'af-standalone-'));
   made.push(dir);
@@ -41,9 +75,44 @@ function service(program: string): string {
 }
 
 const INHERITED = [
-  'DATABASE_URL', 'DATABASE_URL_FILE', 'DATABASE_READ_URL', 'DB_BACKEND', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER',
-  'DB_PASSWORD', 'REDIS_URL', 'REDIS_URL_FILE', 'REDIS_SENTINELS', 'REDIS_BACKEND', 'REDIS_PASSWORD', 'HA_MODE', 'REPLICAS',
+  'DATABASE_URL', 'DATABASE_URL_FILE', 'DATABASE_READ_URL', 'DATABASE_READ_URL_FILE',
+  ...['BACKEND', 'HOST', 'PORT', 'NAME', 'USER', 'PASSWORD', 'SSL', 'SSL_CA_FILE'].map((part) => `DB_${part}`),
+  'REDIS_URL', 'REDIS_URL_FILE', 'REDIS_HOST', 'REDIS_HOST_FILE', 'REDIS_PORT', 'REDIS_PORT_FILE',
+  'REDIS_SENTINELS', 'REDIS_SENTINELS_FILE', 'REDIS_MASTER_NAME', 'REDIS_MASTER_NAME_FILE', 'REDIS_BACKEND',
+  'REDIS_USERNAME', 'REDIS_PASSWORD', 'REDIS_SENTINEL_USERNAME', 'REDIS_SENTINEL_PASSWORD', 'REDIS_CA_FILE',
+  'REDIS_DB', 'REDIS_TLS',
+  'HA_MODE', 'REPLICAS',
+  'S3_ENABLED', 'S3_ENDPOINT', 'S3_ENDPOINT_FILE', 'S3_BUCKET', 'S3_REGION', 'S3_ACCESS_KEY',
+  'S3_ACCESS_KEY_ID', 'S3_SECRET_KEY', 'S3_SECRET_ACCESS_KEY', 'S3_FORCE_PATH_STYLE',
+  'OPENBAO_ADDR', 'OPENBAO_ADDR_FILE', 'OPENBAO_TOKEN', 'OPENBAO_ROLE_ID', 'OPENBAO_SECRET_ID',
+  'OPENBAO_MOUNT', 'OPENBAO_APPROLE_MOUNT', 'OPENBAO_NAMESPACE', 'OPENBAO_TIMEOUT_MS',
+  'OPENBAO_ALLOW_INSECURE_HTTP', 'SECRETS_BACKEND',
+  'PGHOST', 'PGHOST_FILE', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD', 'PGPASSFILE', 'PGSERVICE',
+  'PGSERVICEFILE', 'PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY', 'PGCONNECT_TIMEOUT',
+  'PGOPTIONS', 'PGAPPNAME',
+  'AF_KEYS_URL', 'AF_KEYS_INTROSPECT_TOKEN', 'AF_OAUTH_AUTHORIZATION_SERVER',
+  'OIDC_ENABLED', 'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_REDIRECT_URI',
+  'OIDC_SCOPES', 'OIDC_ROLE_MAPPING', 'OIDC_DEFAULT_ROLE', 'OIDC_ALLOWED_GROUPS', 'OIDC_FIRST_USER_ADMIN',
+  'OTEL_ENABLED', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_SERVICE_NAME',
+  'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_CUSTOM_HEADERS', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY',
+  'GROQ_API_KEY', 'LEMONADE_BASE_URL', 'LEMONADE_API_KEY', 'LM_STUDIO_BASE_URL', 'OLLAMA_BASE_URL',
+  'TEST_DATABASE_URL',
 ];
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function expectGone(pid: number): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (alive(pid) && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+  expect(alive(pid), `process ${pid} is still running`).toBe(false);
+}
 
 describe('standalone check', () => {
   it('passes a service that is ready alone and gives it no inherited database, Redis or replica setting', async () => {
@@ -52,7 +121,10 @@ describe('standalone check', () => {
     const result = await standaloneCheck({ dir })(run);
     expect(result).toMatchObject({ name: 'standalone', ok: true });
     const env = JSON.parse(readFileSync(join(dir, 'env.json'), 'utf8')) as Record<string, string>;
-    for (const name of INHERITED) expect(env[name] ?? '', name).toBe('');
+    for (const name of INHERITED) {
+      expect(Object.hasOwn(env, name), `${name} must be set to empty so a .env file cannot fill it`).toBe(true);
+      expect(env[name], name).toBe('');
+    }
     expect(Object.values(env)).not.toContain('inherited');
     expect(env).toMatchObject({ NODE_ENV: 'production' });
     expect(env.AF_TEST_ALLOW_LOCAL_STATE).toBeUndefined();
@@ -88,6 +160,24 @@ describe('standalone check', () => {
     expect(result.ok).toBe(false);
     expect(result.output).toContain('npm run build');
   });
+
+  it('stops a service that spawns children of its own', async () => {
+    const dir = service(SPAWNS_GRANDCHILD);
+    const result = await standaloneCheck({ dir })(run);
+    const pid = Number(readFileSync(join(dir, 'grandchild.pid'), 'utf8'));
+    grandchildren.push(pid);
+    expect(result.ok).toBe(true);
+    await expectGone(pid);
+  }, 30_000);
+
+  it('kills children that ignore SIGTERM after the timeout', async () => {
+    const dir = service(SPAWNS_STUBBORN_GRANDCHILD);
+    const result = await standaloneCheck({ dir })(run);
+    const pid = Number(readFileSync(join(dir, 'grandchild.pid'), 'utf8'));
+    grandchildren.push(pid);
+    expect(result.ok).toBe(true);
+    await expectGone(pid);
+  }, 30_000);
 
   it('is an opt-in check of the command line', () => {
     expect(parseArgs(['--only', 'standalone', '.']).errors).toEqual([]);
