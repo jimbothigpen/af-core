@@ -1641,6 +1641,7 @@ export const catalogue: readonly CatalogueEntry[] = Object.freeze([
     area: 'ui',
     title: 'OAuth authorization consent page',
     exports: {
+      '@agent-fabric/core/auth': ['renderOAuthConsentPage'],
       '@agent-fabric/core/ui': ['OAuthConsentView'],
     },
     appliesWhen: 'The service asks a signed-in user to approve or deny an OAuth client.',
