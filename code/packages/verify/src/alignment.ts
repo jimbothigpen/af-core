@@ -1346,19 +1346,26 @@ const GROUP_COLLECTION_RE = /(?:^|\.)groups$/i;
 const ROLE_CONTEXT_RE =
   /\brole\b|\broles\b|['"`](?:admin|editor|viewer|operator|owner|member|user)['"`]/i;
 
-/** True when the value goes into the groups argument of `mapRoles` from `@agent-fabric/core`. */
-function feedsCoreMapRoles(node: ts.Node): boolean {
+/** The names under which a file imports these exports from `@agent-fabric/core`, as `callee` writes them. */
+function coreImportNames(ast: ts.SourceFile, exported: readonly string[]): Set<string> {
   const t = getTs();
   const names = new Set<string>();
-  for (const statement of node.getSourceFile().statements) {
+  for (const statement of ast.statements) {
     if (!t.isImportDeclaration(statement) || !/^@agent-fabric\/core(?:\/|$)/.test(stringText(statement.moduleSpecifier) ?? '')) continue;
     const bindings = statement.importClause?.namedBindings;
     if (!bindings) continue;
-    if (t.isNamespaceImport(bindings)) names.add(`${bindings.name.text}.mapRoles`);
+    if (t.isNamespaceImport(bindings)) for (const name of exported) names.add(`${bindings.name.text}.${name}`);
     else for (const item of bindings.elements) {
-      if ((item.propertyName ?? item.name).text === 'mapRoles') names.add(item.name.text);
+      if (exported.includes((item.propertyName ?? item.name).text)) names.add(item.name.text);
     }
   }
+  return names;
+}
+
+/** True when the value goes into the groups argument of `mapRoles` from `@agent-fabric/core`. */
+function feedsCoreMapRoles(node: ts.Node): boolean {
+  const t = getTs();
+  const names = coreImportNames(node.getSourceFile(), ['mapRoles']);
   for (let cur = node; cur.parent && !t.isFunctionLike(cur.parent); cur = cur.parent) {
     const parent = cur.parent;
     if (t.isCallExpression(parent) && parent.arguments[0] === cur && names.has(callee(parent) ?? '')) return true;
@@ -1423,6 +1430,40 @@ function isBootstrapConfigFileIo(node: ts.Node): boolean {
     /(?:bootstrap|settings|config)/i.test(holder) ||
     /(?:bootstrap|settings|config)/i.test(dataText);
 }
+
+const BOOTSTRAP_PATH_TAKERS = ['resolveBootstrapPath', 'loadBootstrapConfig'];
+
+/** What core's bootstrap functions receive: their arguments and the `const` values those name. */
+function handedToCoreBootstrap(ast: ts.SourceFile): Set<ts.Node> {
+  const t = getTs();
+  const names = coreImportNames(ast, BOOTSTRAP_PATH_TAKERS);
+  const handed = new Set<ts.Node>();
+  const follow = (node: ts.Node): void => {
+    if (handed.has(node)) return;
+    handed.add(node);
+    if (t.isIdentifier(node)) {
+      const value = constValue(node);
+      if (value) follow(value);
+    } else if (t.isPropertyAssignment(node)) {
+      // The key is not a use of a `const` with the same name.
+      follow(node.initializer);
+    } else if (t.isPropertyAccessExpression(node)) {
+      follow(node.expression);
+    } else {
+      node.forEachChild(follow);
+    }
+  };
+  walkNodes(ast, (node) => {
+    if (t.isCallExpression(node) && names.has(callee(node) ?? '')) node.arguments.forEach(follow);
+  });
+  return handed;
+}
+
+/** A saved-settings file name that the service does not hand to core as the legacy bootstrap path. */
+const ownSettingsFiles: Detector = (scan) => {
+  const handed = handedToCoreBootstrap(scan.source.ast);
+  return nodes((node) => !handed.has(node) && /\b(?:bootstrap|settings)\.json\b/i.test(stringText(node) ?? ''))(scan);
+};
 
 function hasDispatchAction(node: ts.Node): boolean {
   const t = getTs();
@@ -1820,7 +1861,7 @@ scan.imports.some((item) => item.module === 'better-sqlite3' || /\/db(?:\/(?:cli
     /manifest\.json|favicon\.ico/i.test(stringText(node) ?? '') &&
     /(?:writeFile|Response\.json)/.test(node.getSourceFile().text)),
   'custom bootstrap config file readers and writers': nodes(isBootstrapConfigFileIo),
-  'saved settings in a file or on a volume': strings(/\b(?:bootstrap|settings)\.json\b/i),
+  'saved settings in a file or on a volume': ownSettingsFiles,
   'hand-rolled mock OIDC servers': nodes((node) =>
     TEST_PATH_RE.test(node.getSourceFile().fileName) &&
     /(?:^|\.)createServer$/.test(callee(node) ?? '') &&
