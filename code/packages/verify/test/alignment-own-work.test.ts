@@ -778,3 +778,30 @@ describe('custom activity feeds', () => {
     expect(found(rule, files)).toEqual(Object.keys(files).sort());
   });
 });
+
+describe('custom /v1/models discovery', () => {
+  const rule = 'custom /v1/models discovery';
+
+  it("is not a map that names the service's own routes", () => {
+    expect(found(rule, {
+      'src/audit.ts': "export const AUDIT_RESOURCE: Record<string, string> = { assistant: '/api/assistant', agents: '/api/agents', models: '/api/v1/models', card: '/.well-known/agent-card.json' };",
+    })).toEqual([]);
+  });
+
+  it('is a request, a URL property or a map that is not only paths', () => {
+    const others = "a: '/api/a', b: '/api/b'";
+    const files = {
+      'src/template.ts': 'export const load = (base: string) => fetch(`${base}/v1/models`);',
+      'src/fetch.ts': "export const load = () => fetch('/api/v1/models');",
+      'src/url.ts': "export const request = { url: '/api/v1/models' };",
+      'src/non-literal.ts': `export const map = { ${others}, c: base, models: '/api/v1/models' };`,
+      'src/spread.ts': `export const map = { ...base, ${others}, models: '/api/v1/models' };`,
+      'src/two.ts': "export const map = { a: '/api/a', models: '/api/v1/models' };",
+      'src/relative.ts': `export const map = { ${others}, c: 'c', models: '/api/v1/models' };`,
+      'src/not-api.ts': `export const map = { ${others}, models: '/v1/models' };`,
+      ...Object.fromEntries(['url', 'path', 'endpoint', 'uri', 'baseURL', "'url'"].map((name, index) =>
+        [`src/named-${index}.ts`, `export const map = { ${others}, ${name}: '/api/v1/models' };`])),
+    };
+    expect(found(rule, files)).toEqual(Object.keys(files).sort());
+  });
+});
