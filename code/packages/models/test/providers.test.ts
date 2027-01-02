@@ -1327,3 +1327,128 @@ describe('OllamaLLM generateObject and streamObject with local HTTP server', () 
     );
   });
 });
+
+describe('OpenAILLM generateText thinkingLevel', () => {
+  function createCapturingFetch(rejectFirstWithUnsupported = false) {
+    const capturedBodies: Array<Record<string, any>> = [];
+    let attempt = 0;
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        attempt += 1;
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        capturedBodies.push(body);
+        if (rejectFirstWithUnsupported && attempt === 1) {
+          return new Response(
+            JSON.stringify({
+              error: { message: 'Unsupported parameter: reasoning_effort' },
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: '1',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    );
+    return { capturedBodies, fetchMock };
+  }
+
+  it('sends configured thinkingLevel in generateText request', async () => {
+    const { capturedBodies, fetchMock } = createCapturingFetch();
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      thinkingLevel: 'low',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(capturedBodies).toHaveLength(1);
+    expect(capturedBodies[0]?.reasoning_effort).toBe('low');
+    expect(capturedBodies[0]?.chat_template_kwargs).toBeUndefined();
+  });
+
+  it('sends thinkingLevel from getThinkingLevel in generateText request', async () => {
+    const { capturedBodies, fetchMock } = createCapturingFetch();
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      getThinkingLevel: () => 'low',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(capturedBodies).toHaveLength(1);
+    expect(capturedBodies[0]?.reasoning_effort).toBe('low');
+    expect(capturedBodies[0]?.chat_template_kwargs).toBeUndefined();
+  });
+
+  it('defaults to off (reasoning_effort none and enable_thinking false) when unset', async () => {
+    const { capturedBodies, fetchMock } = createCapturingFetch();
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      getThinkingLevel: () => undefined,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(capturedBodies).toHaveLength(1);
+    expect(capturedBodies[0]?.reasoning_effort).toBe('none');
+    expect(capturedBodies[0]?.chat_template_kwargs).toEqual({
+      enable_thinking: false,
+    });
+  });
+
+  it('sends reasoning_effort none and enable_thinking false when thinkingLevel is off', async () => {
+    const { capturedBodies, fetchMock } = createCapturingFetch();
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      thinkingLevel: 'off',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await llm.generateText({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(capturedBodies).toHaveLength(1);
+    expect(capturedBodies[0]?.reasoning_effort).toBe('none');
+    expect(capturedBodies[0]?.chat_template_kwargs).toEqual({
+      enable_thinking: false,
+    });
+  });
+
+  it('retries generateText without reasoning params when server rejects them', async () => {
+    const { capturedBodies, fetchMock } = createCapturingFetch(true);
+    const llm = new OpenAILLM({
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+      baseURL: 'https://gateway.example.com/v1',
+      thinkingLevel: 'low',
+      maxRetries: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const result = await llm.generateText({
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(result.content).toBe('ok');
+    expect(capturedBodies).toHaveLength(2);
+    expect(capturedBodies[0]?.reasoning_effort).toBe('low');
+    expect(capturedBodies[1]?.reasoning_effort).toBeUndefined();
+    expect(capturedBodies[1]?.chat_template_kwargs).toBeUndefined();
+  });
+});

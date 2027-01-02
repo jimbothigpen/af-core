@@ -316,7 +316,9 @@ class OpenAILLM extends BaseLLM<OpenAILLMConfig> {
       presence_penalty:
         input.options?.presencePenalty ?? this.config.options?.presencePenalty,
     };
-    const extraParams = buildReasoningExtraParams('off');
+    const effectiveThinking: ThinkingLevel =
+      this.config.thinkingLevel ?? this.config.getThinkingLevel?.() ?? 'off';
+    const extraParams = buildReasoningExtraParams(effectiveThinking);
     const requestOptions = resolveOpenAIRequestOptions(
       input,
       this.config.options,
