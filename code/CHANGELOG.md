@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Non-breaking** (`@agent-fabric/core`): `listAudit` takes `filter.q` (text filter), `search` (ranked full-text search, which needs a `fullTextMigrations` index on `audit_logs`) and a list for `filter.actor`; `createAuditRoutes` serves `q` and `search` and takes `actorIds` to widen `actor`.
+- **Non-breaking** (`@agent-fabric/core`): `listAudit` takes `filter.q` (text filter), `search` (ranked full-text search, which needs a `fullTextMigrations` index on `audit_logs`) and a list for `filter.actor`; `createAuditRoutes` serves `q` and `search` and takes `actorIds` to widen `actor`. A `search` over 256 characters is refused, on the route with `400` `invalid_query`.
 - **Non-breaking** (`@agent-fabric/core`): `fullTextMigrations` takes `replaces` to adopt a hand-made PostgreSQL `tsvector` column and indexes instead of duplicating them.
 - **Non-breaking** (`@agent-fabric/core`): `ServiceShell` takes a `badge` on `nav` items and `liveNav`, which refreshes the items from a same-origin URL while a person is signed in.
 - **Non-breaking** (`@agent-fabric/core`): `renderOAuthConsentPage` (`@agent-fabric/core/auth`) renders the OAuth consent page as a form that works without client JavaScript.
