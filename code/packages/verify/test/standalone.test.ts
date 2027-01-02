@@ -55,7 +55,7 @@ describe('standalone check', () => {
     for (const name of INHERITED) expect(env[name] ?? '', name).toBe('');
     expect(Object.values(env)).not.toContain('inherited');
     expect(env).toMatchObject({ NODE_ENV: 'production' });
-    expect(env.AF_TEST_ALLOW_LOCAL_STATE).toBe('');
+    expect(env.AF_TEST_ALLOW_LOCAL_STATE).toBeUndefined();
     expect(env.DATA_DIR).toBeTruthy();
     expect(existsSync(env.DATA_DIR!)).toBe(false);
     await expect(fetch(`${env.PUBLIC_URL}/api/ready`)).rejects.toThrow();

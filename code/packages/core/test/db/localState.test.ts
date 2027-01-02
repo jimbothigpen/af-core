@@ -50,10 +50,8 @@ describe('SQLite in production', () => {
 
   it('does not warn with PostgreSQL', async () => {
     expect(resolveBackend(production({ DATABASE_URL: 'postgres://u@localhost/d' }))).toBe('postgres');
-    warnLocalStateInProduction(production({ DATABASE_URL: 'postgres://u@localhost/d' }), {
-      state: 'SQLite',
-      instead: 'set DATABASE_URL to a PostgreSQL database',
-    });
+    const client = await createDbClient({ env: production({ DATABASE_URL: 'postgres://u@localhost/d' }) });
+    await client.close();
     expect(warnings()).toBe('');
   });
 
@@ -127,8 +125,6 @@ describe('the settings page sees the warning', () => {
   it('is returned for SQLite in production only', () => {
     const instead = 'set DATABASE_URL to a PostgreSQL database';
     expect(localStateWarning(production(), { state: 'SQLite', instead })).toContain('SQLite');
-    expect(localStateWarning(production({ DATABASE_URL: 'postgres://u@localhost/d' }), { state: 'SQLite', instead }))
-      .toBeUndefined();
     expect(localStateWarning({ NODE_ENV: 'development', DATA_DIR: dir }, { state: 'SQLite', instead })).toBeUndefined();
   });
 });

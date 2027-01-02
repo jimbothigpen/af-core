@@ -117,3 +117,10 @@ export {
   type BootstrapConfig,
   type BootstrapConfigOptions,
 } from './bootstrap.js';
+
+export {
+LOCAL_STATE_TEST_ENV,
+localStateWarning,
+warnLocalStateInProduction,
+type LocalStateUse,
+} from './localState.js';

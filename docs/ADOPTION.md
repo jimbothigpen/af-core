@@ -12,7 +12,7 @@ Follow the [service standard](./adoption/service-standard.md) for the thirteen n
 
 Adopt the shared modules in this order so each layer builds on the previous one:
 
-- **No persistent disk (breaking)**: PostgreSQL and S3 in production — [docs/adoption/upgrade-no-persistent-disk.md](./adoption/upgrade-no-persistent-disk.md)
+- **Production local storage (0.4.28)**: SQLite and local blobs, no required volume, optional persistence and external backends — [docs/adoption/upgrade-no-persistent-disk.md](./adoption/upgrade-no-persistent-disk.md)
 0. **Upgrading from 0.3 to 0.4** — [docs/adoption/upgrade-0.4.md](./adoption/upgrade-0.4.md)
    Every breaking change in `0.4.0` in the order a service developer meets it, from install through models.
    - **Upgrading from 0.4.5 to 0.4.6** — [docs/adoption/upgrade-0.4.5-to-0.4.6.md](./adoption/upgrade-0.4.5-to-0.4.6.md)

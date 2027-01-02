@@ -9,7 +9,7 @@ A service with one replica needs nothing beside `@agent-fabric/core`:
 
 HA (`HA_MODE`, or `REPLICAS` above 1) needs PostgreSQL and Redis.
 
-**With `NODE_ENV=production`, SQLite and local blob storage are still refused**, as the container has no persistent disk. See [no persistent disk](upgrade-no-persistent-disk.md). A production deployment therefore still needs PostgreSQL.
+SQLite and local blob storage are supported with `NODE_ENV=production`. PostgreSQL, Redis and S3 are optional for a single replica; no volume is required. Local files are ephemeral unless the deployment optionally mounts persistent storage at `${DATA_DIR}/data` (or the working directory's `data` directory when `DATA_DIR` is unset). SQLite lives at `${DATA_DIR}/data/db.sqlite` and blobs at `${DATA_DIR}/data/blobs`, falling back to paths under the working directory when `DATA_DIR` is unset. Do not declare Dockerfile `VOLUME`; `af-verify --only local-state` rejects it, not optional deployment mounts or the old test flag. See the [0.4.28 upgrade checklist](upgrade-no-persistent-disk.md): services must remove their own production SQLite guards and calls to the removed `assertProductionDatabase()` API.
 
 ## Check your service
 
@@ -18,7 +18,7 @@ npm run build
 npx af-verify --only standalone .
 ```
 
-The check starts the built service as `--only walk --local` does (`next start`, or `walk.start` of `af-verify.json`), with `NODE_ENV=production`, the test switch `AF_TEST_ALLOW_LOCAL_STATE`, a temporary `DATA_DIR` and no PostgreSQL, Redis or peer setting. It inherits none from your shell. It passes when `GET /api/ready` answers HTTP 200 with `"status": "ready"` within 60 seconds.
+The check starts the built service as `--only walk --local` does (`next start`, or `walk.start` of `af-verify.json`), with `NODE_ENV=production`, a temporary `DATA_DIR` and no PostgreSQL, Redis or peer setting. No test switch is needed: `AF_TEST_ALLOW_LOCAL_STATE` is ignored, and `/api/ready` no longer reports `testLocalStateAllowed`. It inherits none from your shell. It passes when `GET /api/ready` answers HTTP 200 with `"status": "ready"` within 60 seconds.
 
 ## When it fails
 
