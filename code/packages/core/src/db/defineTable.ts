@@ -193,6 +193,11 @@ export const col = {
       () => pgJsonb(name).$type<T>(),
       () => sqliteText(name, { mode: 'json' }).$type<T>(),
     ),
+  /** Column built from dialect-specific drizzle builders, called once per table. */
+  per: <P extends PgColumnBuilderBase, S extends SQLiteColumnBuilderBase>(builders: {
+    pg: () => P;
+    sqlite: () => S;
+  }): DualColumn<P, S> => column(builders.pg, builders.sqlite),
 };
 
 /** The columns argument of {@link defineTable}. */

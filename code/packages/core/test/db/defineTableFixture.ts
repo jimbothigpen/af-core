@@ -1,10 +1,12 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  customType,
   integer as pgInteger,
   jsonb,
   pgTable,
   real as pgReal,
+  serial,
   text as pgText,
   timestamp,
   uuid,
@@ -94,3 +96,60 @@ export const handSqliteKeys = {
   timestamp: sqliteTable('k_timestamp', { k: integer('k', { mode: 'timestamp_ms' }).primaryKey() }),
   text: sqliteTable('k_text', { k: text('k').primaryKey() }),
 };
+
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return 'tsvector';
+  },
+});
+
+export const perDefined = defineTable('per_items', {
+  id: col.per({
+    pg: () => serial('id').primaryKey(),
+    sqlite: () => integer('id').primaryKey({ autoIncrement: true }),
+  }),
+  tsv: col.per({
+    pg: () => tsvector('tsv'),
+    sqlite: () => text('tsv'),
+  }),
+  tags: col
+    .per({
+      pg: () => pgText('tags').array(),
+      sqlite: () => text('tags', { mode: 'json' }).$type<string[]>(),
+    })
+    .notNull()
+    .default([]),
+  isoAt: col
+    .per({
+      pg: () => timestamp('iso_at', { withTimezone: true, mode: 'date' }),
+      sqlite: () => text('iso_at'),
+    })
+    .notNull(),
+  status: col
+    .per({
+      pg: () => pgText('status', { enum: ['draft', 'live'] }),
+      sqlite: () => text('status', { enum: ['draft', 'live'] }),
+    })
+    .notNull()
+    .default('draft'),
+});
+
+export const handPerPg = pgTable('per_items', {
+  id: serial('id').primaryKey(),
+  tsv: tsvector('tsv'),
+  tags: pgText('tags').array().notNull().default([]),
+  isoAt: timestamp('iso_at', { withTimezone: true, mode: 'date' }).notNull(),
+  status: pgText('status', { enum: ['draft', 'live'] })
+    .notNull()
+    .default('draft'),
+});
+
+export const handPerSqlite = sqliteTable('per_items', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  tsv: text('tsv'),
+  tags: text('tags', { mode: 'json' }).$type<string[]>().notNull().default([]),
+  isoAt: text('iso_at').notNull(),
+  status: text('status', { enum: ['draft', 'live'] })
+    .notNull()
+    .default('draft'),
+});
