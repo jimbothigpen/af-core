@@ -703,6 +703,16 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       expect(doc.paths['/api/data-agent/actions/{id}/reject']?.post).toBeTruthy();
     });
 
+    it('answers 404 instead of throwing on a malformed percent-encoded action id', async () => {
+      const { route } = setup('http://127.0.0.1:1', []);
+      for (const path of ['/actions/%ZZ/confirm', '/actions/%ZZ/reject']) {
+        const response = await route(post(path, 'alice'));
+        expect(response.status).toBe(404);
+        const body = (await response.json()) as { error: string };
+        expect(body.error).toBe('not_found');
+      }
+    });
+
     it('ranks knowledge entries with the reranker role and falls back on chat model or failure', async () => {
       let seenMessages: RecordedModelRequest['messages'] = [];
       const modelServer = await startFakeModelServer((req) => {
