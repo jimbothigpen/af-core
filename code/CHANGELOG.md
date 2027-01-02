@@ -9,6 +9,7 @@
 - **Non-breaking** (`@agent-fabric/core`): `ServiceShell` takes a `badge` on `nav` items and `liveNav`, which refreshes the items from a same-origin URL while a person is signed in.
 - **Non-breaking** (`@agent-fabric/core`): `renderOAuthConsentPage` (`@agent-fabric/core/auth`) renders the OAuth consent page as a form that works without client JavaScript.
 - **Non-breaking** (`@agent-fabric/core`): `McpServerRegistry.tenantIds()` lists the tenants with saved MCP servers, for background work only; a hand-written registry object must add it.
+- **Non-breaking** (`@agent-fabric/core`): `temporaryDb('sqlite')` (`@agent-fabric/core/testing`) takes `file: true` for a real temporary SQLite file and `dataDir: true` for a temporary data directory.
 
 ### Changed
 
