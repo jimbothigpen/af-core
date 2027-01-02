@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Non-breaking** (`@agent-fabric/core`): `defineTable` and `col` (`@agent-fabric/core/db`) declare a table once and give a drizzle table for PostgreSQL and one for SQLite. They run no DDL and convert no data.
 - **Non-breaking** (`@agent-fabric/core`): `listAudit` takes `filter.q` (text filter), `search` (ranked full-text search, which needs a `fullTextMigrations` index on `audit_logs`) and a list for `filter.actor`; `createAuditRoutes` serves `q` and `search` and takes `actorIds` to widen `actor`. A `search` over 256 characters is refused, on the route with `400` `invalid_query`.
 - **Non-breaking** (`@agent-fabric/core`): `fullTextMigrations` takes `replaces` to adopt a hand-made PostgreSQL `tsvector` column and indexes instead of duplicating them.
 - **Non-breaking** (`@agent-fabric/core`): `ServiceShell` takes a `badge` on `nav` items and `liveNav`, which refreshes the items from a same-origin URL while a person is signed in.
@@ -14,6 +15,7 @@
 
 ### Changed
 
+- **Breaking** (`@agent-fabric/verify`): `--alignment` also reports a table declared with `pgTable` in one file and `sqliteTable` in another as a hand-written copy. Declare it once with `defineTable`, or add an approved exception.
 - **Non-breaking** (`@agent-fabric/core`): `createDbInfraStore` imports a legacy `bootstrap.json` as marked rows, so a server the environment names wins over it; without `APP_ENCRYPTION_KEY` the file is used in memory only. Rows imported by earlier releases keep winning over the environment.
 
 ### Fixed
