@@ -438,6 +438,26 @@ describe('custom debounced search inputs', () => {
   });
 });
 
+describe('delayed click in a search hook', () => {
+  const rule = 'custom debounced search inputs';
+  const click = 'setTimeout(() => { document.getElementById(id)?.click(); }, 200);';
+
+  it('does not report a delayed click that no search input value drives', () => {
+    expect(found(rule, {
+      'src/use-search-link.ts': `export function useSearchDeepLink(searchParams: URLSearchParams) { useEffect(() => { const id = searchParams.get("open"); if (id) ${click} }, [searchParams]); }`,
+      'src/use-search-select.ts': `export function useSearchSelection(query: string, id: string) { useEffect(() => { ${click} }, [query, id]); }`,
+      'src/use-search-focus.ts': 'export function useSearchShortcut(query: string) { useEffect(() => { setTimeout(() => document.getElementById("global-search")?.focus(), 200); }, [query]); }',
+    })).toEqual([]);
+  });
+
+  it('reports a delayed search that the input value drives', () => {
+    expect(found(rule, {
+      'src/use-search.ts': 'export function useSearch(query: string, load: () => void) { useEffect(() => { const t = setTimeout(() => load(), 300); return () => clearTimeout(t); }, [query]); }',
+      'src/use-search-value.ts': 'export function useSearchBox(input: HTMLInputElement, run: (v: string) => void) { setTimeout(() => run(input.value), 300); }',
+    })).toEqual(['src/use-search-value.ts', 'src/use-search.ts']);
+  });
+});
+
 describe('custom scope checks', () => {
   const rule = 'custom scope checks';
 
@@ -471,6 +491,43 @@ describe('ad-hoc group-to-role mapping', () => {
     expect(found(rule, {
       'src/custom-map.ts': 'export function mapGroupsToRole(identity: { groups: string[] }, roleMapping: Record<string, string>) { for (const group of identity.groups) { const role = roleMapping[group]; if (role) return role; } return "viewer"; }',
     })).toEqual(['src/custom-map.ts']);
+  });
+});
+
+describe('group cleanup before core mapRoles', () => {
+  const rule = 'ad-hoc group-to-role mapping';
+  const body = 'export function resolveRoles(groups: string[], raw: unknown) { const roles = mapRoles(groups.map((g) => g.trim().toLowerCase()), normalizeRoleMapping(raw), \'user\'); return roles; }';
+
+  it('does not report cleaning group names that core mapRoles receives', () => {
+    expect(found(rule, {
+      'src/roles.ts': `import { mapRoles } from "@agent-fabric/core/auth"; ${body}`,
+      'src/chain.ts': 'import { mapRoles as coreRoles } from "@agent-fabric/core/auth"; export function rolesFor(groups: string[], mapping: Record<string, string>) { const roles = coreRoles(groups.map((g) => g.trim()).filter(Boolean), mapping, "user"); return roles; }',
+    })).toEqual([]);
+  });
+
+  it('reports an own mapRoles, and a role chosen before core mapRoles', () => {
+    expect(found(rule, {
+      'src/own.ts': `import { mapRoles, normalizeRoleMapping } from "./own-roles.js"; ${body}`,
+      'src/chosen.ts': 'import { mapRoles } from "@agent-fabric/core/auth"; export function rolesFor(groups: string[], mapping: Record<string, string>) { return mapRoles(groups.map((g) => g === "ops" ? "admin" : g), mapping, "user"); }',
+    })).toEqual(['src/chosen.ts', 'src/own.ts']);
+  });
+});
+
+describe('custom introspection TTL caches', () => {
+  const rule = 'custom introspection TTL caches';
+
+  it('does not report the timers that debounce last-used writes', () => {
+    expect(found(rule, {
+      'src/touch.ts': 'export function createIntrospectionAuth(touch: (id: string) => void) { const pendingTouches = new Map<string, ReturnType<typeof setTimeout>>(); return (id: string) => { clearTimeout(pendingTouches.get(id)); pendingTouches.set(id, setTimeout(() => touch(id), 1000)); }; }',
+      'src/touch-typed.ts': 'export function introspectToken() { const pending: Map<string, NodeJS.Timeout> = new Map(); return pending; }',
+    })).toEqual([]);
+  });
+
+  it('reports a cache of introspection results', () => {
+    expect(found(rule, {
+      'src/cache.ts': 'export function createIntrospector(ttlMs: number) { const cache = new Map<string, { active: boolean; expiresAt: number }>(); return cache; }',
+      'src/evicting.ts': 'export function introspectCached() { const cache = new Map<string, { result: unknown; timer: ReturnType<typeof setTimeout> }>(); return cache; }',
+    })).toEqual(['src/cache.ts', 'src/evicting.ts']);
   });
 });
 
