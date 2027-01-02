@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ConnectionOptions } from 'node:tls';
 import { getEnvInt, getEnvOrFile } from '../config/env.js';
 import { assertLocalStateAllowed } from '../config/localState.js';
-import { assertHaTopology } from './topology.js';
+import { assertHaTopology, resolveCacheBackend } from './topology.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
@@ -512,7 +512,7 @@ export async function createDbClient<
   const env = options.env ?? process.env;
   const backend = resolveBackend(env, options);
   if (options.assertHa !== false) {
-    assertHaTopology({ backend, env });
+    assertHaTopology({ backend, cache: resolveCacheBackend(env), env });
   }
   if (backend === 'sqlite') assertLocalStateAllowed(env, NO_SQLITE);
   return backend === 'postgres' ? createPgClient(options, env) : createSqliteClient(options, env);
