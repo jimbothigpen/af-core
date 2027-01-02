@@ -5,6 +5,7 @@ import {
   index as pgIndex,
   integer as pgInteger,
   pgTable,
+  type AnyPgColumn,
   primaryKey as pgPrimaryKey,
   text as pgText,
   unique as pgUnique,
@@ -20,6 +21,7 @@ import {
   text,
   unique,
   uniqueIndex,
+  type AnySQLiteColumn,
 } from 'drizzle-orm/sqlite-core';
 import { col, defineTable } from '../../src/db/index.js';
 
@@ -138,7 +140,10 @@ export const tree = defineTable(
       {
         name: 'tree_parent_fk',
         columns: ['parentId'],
-        references: { pg: () => [tree.pg.id], sqlite: () => [tree.sqlite.id] },
+        references: {
+          pg: (): [AnyPgColumn] => [tree.pg.id],
+          sqlite: (): [AnySQLiteColumn] => [tree.sqlite.id],
+        },
       },
     ],
   },

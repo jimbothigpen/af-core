@@ -122,7 +122,7 @@ describe('defineTable constraints and indexes', () => {
     expect(pgKey?.reference().foreignTable).toBe(tree.pg);
     expect(liteKey?.reference().foreignTable).toBe(tree.sqlite);
     expect(pgKey?.onDelete).toBe('no action');
-    expect(liteKey?.onDelete).toBe('no action');
+    expect(liteKey?.onDelete).toBeUndefined();
   });
 
   it('queries a declared table on SQLite', async () => {
