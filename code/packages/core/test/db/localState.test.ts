@@ -49,8 +49,8 @@ describe('SQLite in production', () => {
   });
 
   it('does not warn with PostgreSQL', async () => {
-    expect(resolveBackend(production({ DATABASE_URL: 'postgres://u@localhost/d' }))).toBe('postgres');
-    const client = await createDbClient({ env: production({ DATABASE_URL: 'postgres://u@localhost/d' }) });
+    expect(resolveBackend(production({ DATABASE_URL: 'postgres://localhost/d' }))).toBe('postgres');
+    const client = await createDbClient({ env: production({ DATABASE_URL: 'postgres://localhost/d' }) });
     await client.close();
     expect(warnings()).toBe('');
   });
