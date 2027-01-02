@@ -70,6 +70,7 @@ Upgrade steps for a service: [upgrade-0.4.27-to-next](../docs/adoption/upgrade-0
 
 ### Fixed
 
+- **Non-breaking** (`@agent-fabric/verify`): `af-verify --only standalone` now empties Redis host and port, Sentinel master, S3, OpenBao, PG* and other peer settings (and their `_FILE` forms) and stops the started service's whole process group, with a kill after 5 s, so neither `.env` values nor child processes leak.
 - **Non-breaking** (`@agent-fabric/verify`, `@agent-fabric/core`): `af-verify --only model-roles` now recognizes `STANDARD_MODEL_ROLES` passed directly (or via a local `const`) to `defineRoleCatalogue`, while real omissions (including a local `const` that omits roles) still fail; `af-verify --alignment` now counts `createServiceAgents` as a use of `agent-definitions` and `settings-agent`.
 - **Non-breaking** (`@agent-fabric/core`): with a model on the role `pii_guard`, the reranker got the person's message before it was masked. It now gets the message and the knowledge entries with the same placeholders as the model, from the same guard answer. When the guard fails and the role has no `failOpen`, nothing is sent to the reranker.
 - **Non-breaking** (`@agent-fabric/core`): `ProvidersPanel` now spaces provider cards, header action buttons, and nested model rows consistently with other core settings lists.

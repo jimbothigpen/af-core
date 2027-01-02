@@ -20,12 +20,74 @@ const READY_TIMEOUT_MS = 60_000;
 const UNSET = [
   'DATABASE_URL',
   'DATABASE_READ_URL',
+  'TEST_DATABASE_URL',
   ...['BACKEND', 'HOST', 'PORT', 'NAME', 'USER', 'PASSWORD', 'SSL', 'SSL_CA_FILE'].map((part) => `DB_${part}`),
-  ...['BACKEND', 'URL', 'SENTINELS', 'USERNAME', 'PASSWORD', 'SENTINEL_USERNAME', 'SENTINEL_PASSWORD', 'CA_FILE'].map(
-    (part) => `REDIS_${part}`,
-  ),
+  ...[
+    'HOST',
+    'PORT',
+    'DATABASE',
+    'USER',
+    'PASSWORD',
+    'PASSFILE',
+    'SERVICE',
+    'SERVICEFILE',
+    'SSLMODE',
+    'SSLROOTCERT',
+    'SSLCERT',
+    'SSLKEY',
+    'CONNECT_TIMEOUT',
+    'OPTIONS',
+    'APPNAME',
+  ].map((part) => `PG${part}`),
+  ...[
+    'BACKEND',
+    'URL',
+    'HOST',
+    'PORT',
+    'SENTINELS',
+    'MASTER_NAME',
+    'USERNAME',
+    'PASSWORD',
+    'SENTINEL_USERNAME',
+    'SENTINEL_PASSWORD',
+    'CA_FILE',
+    'DB',
+    'TLS',
+  ].map((part) => `REDIS_${part}`),
   'HA_MODE',
   'REPLICAS',
+  ...[
+    'ENABLED',
+    'ENDPOINT',
+    'BUCKET',
+    'REGION',
+    'ACCESS_KEY',
+    'ACCESS_KEY_ID',
+    'SECRET_KEY',
+    'SECRET_ACCESS_KEY',
+    'FORCE_PATH_STYLE',
+  ].map((part) => `S3_${part}`),
+  'SECRETS_BACKEND',
+  ...['ADDR', 'TOKEN', 'ROLE_ID', 'SECRET_ID', 'MOUNT', 'APPROLE_MOUNT', 'NAMESPACE', 'TIMEOUT_MS', 'ALLOW_INSECURE_HTTP'].map(
+    (part) => `OPENBAO_${part}`,
+  ),
+  'AF_KEYS_URL',
+  'AF_KEYS_INTROSPECT_TOKEN',
+  'AF_OAUTH_AUTHORIZATION_SERVER',
+  ...['ENABLED', 'ISSUER', 'CLIENT_ID', 'CLIENT_SECRET', 'REDIRECT_URI', 'SCOPES', 'ROLE_MAPPING', 'DEFAULT_ROLE', 'ALLOWED_GROUPS', 'FIRST_USER_ADMIN'].map(
+    (part) => `OIDC_${part}`,
+  ),
+  ...['ENABLED', 'EXPORTER_OTLP_ENDPOINT', 'EXPORTER_OTLP_HEADERS', 'SERVICE_NAME'].map((part) => `OTEL_${part}`),
+  'OPENAI_BASE_URL',
+  'OPENAI_API_KEY',
+  'OPENAI_CUSTOM_HEADERS',
+  'ANTHROPIC_API_KEY',
+  'GEMINI_API_KEY',
+  'GROQ_API_KEY',
+  'LEMONADE_BASE_URL',
+  'LEMONADE_API_KEY',
+  'LM_STUDIO_BASE_URL',
+  'OLLAMA_BASE_URL',
 ];
 
 function aloneEnv(port: number, dataDir: string): NodeJS.ProcessEnv {
@@ -40,11 +102,24 @@ async function requireReady(root: string, timeoutMs: number): Promise<void> {
   if (!existsSync(join(root, '.next'))) throw new Error(`no build in ${root}: run npm run build first`);
   const dataDir = mkdtempSync(join(tmpdir(), 'af-standalone-data-'));
   let child: ChildProcess | undefined;
-  // A check that runs out of time must not leave the service running.
-  const kill = () => child?.kill('SIGKILL');
+  // A check that runs out of time must not leave the service or its children running.
+  const kill = () => {
+    const pid = child?.pid;
+    if (pid === undefined) return;
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      child?.kill('SIGKILL');
+    }
+  };
   process.once('exit', kill);
   try {
-    const started = spawn(process.execPath, args, { cwd: root, env: aloneEnv(port, dataDir), stdio: ['ignore', 'pipe', 'pipe'] });
+    const started = spawn(process.execPath, args, {
+      cwd: root,
+      env: aloneEnv(port, dataDir),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
     child = started;
     const notReady = watchOutput(started);
     const deadline = Date.now() + timeoutMs;
