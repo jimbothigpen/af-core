@@ -528,6 +528,89 @@ function isMcpMethod(value: ts.Expression): boolean {
   return MCP_METHOD_RE.test(stringText(value) ?? '');
 }
 
+/** The function, class or variable that `name` means at this place, when this file declares it. */
+function sameFileDeclaration(name: ts.Identifier): ts.Node | undefined {
+  const t = getTs();
+  for (let scope: ts.Node | undefined = name.parent; scope; scope = scope.parent) {
+    if (t.isFunctionLike(scope) && scope.parameters.some((parameter) => parameter.name.getText() === name.text)) return undefined;
+    if (!t.isBlock(scope) && !t.isSourceFile(scope)) continue;
+    for (const statement of scope.statements) {
+      if (t.isVariableStatement(statement)) {
+        const found = statement.declarationList.declarations.find((item) => item.name.getText() === name.text);
+        if (found) return found;
+      } else if ((t.isFunctionDeclaration(statement) || t.isClassDeclaration(statement)) && statement.name?.text === name.text) {
+        return statement;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The body of the function that this file declares under the called name. */
+function sameFileFunction(name: ts.Identifier): ts.Node | undefined {
+  const t = getTs();
+  const found = sameFileDeclaration(name);
+  if (!found) return undefined;
+  if (t.isFunctionDeclaration(found)) return found;
+  if (!t.isVariableDeclaration(found) || !found.initializer) return undefined;
+  return t.isArrowFunction(found.initializer) || t.isFunctionExpression(found.initializer) ? found.initializer : undefined;
+}
+
+/**
+ * The code sends by itself: it reads `fetch`, calls an HTTP client, or builds a JSON-RPC
+ * message. A `method` that is not a fixed other string, and any `body`, may carry the MCP method.
+ */
+function sendsByItself(node: ts.Node): boolean {
+  const t = getTs();
+  if (t.isTypeNode(node)) return false;
+  if (t.isIdentifier(node)) return node.text === 'fetch' && !onlyNames(node);
+  if (t.isPropertyAccessExpression(node) && /^(?:globalThis|window|self)\.fetch$/.test(node.getText())) return true;
+  if (t.isCallExpression(node)) {
+    const target = callee(node) ?? '';
+    if (KNOWN_HTTP_CALL.some((pattern) => pattern.test(target)) || /\.(?:post|put|patch|request|fetch)$/i.test(target)) return true;
+  }
+  const fills = (name: string, value: ts.Expression): boolean => {
+    const field = name.replace(/["']/g, '');
+    if (field === 'jsonrpc' || field === 'body') return true;
+    return field === 'method' && (isMcpMethod(value) || literalText(value) === undefined);
+  };
+  if (t.isPropertyAssignment(node) && fills(node.name.getText(), node.initializer)) return true;
+  if (t.isShorthandPropertyAssignment(node) && fills(node.name.text, node.name)) return true;
+  if (t.isBinaryExpression(node) && node.operatorToken.kind === t.SyntaxKind.EqualsToken &&
+    t.isPropertyAccessExpression(node.left) && fills(node.left.name.text, node.right)) return true;
+  return /"jsonrpc"|"method"\s*:\s*"tools\//.test(stringText(node) ?? '') || (node.forEachChild((child) => sendsByItself(child) || undefined) ?? false);
+}
+
+/**
+ * A call of a function of this file that makes core's MCP client, where neither it nor
+ * what it uses from this file sends by itself. The method name then goes to core's client.
+ */
+function callsCoreClientWrapper(call: ts.CallExpression): boolean {
+  const t = getTs();
+  if (!t.isIdentifier(call.expression)) return false;
+  const wrapper = sameFileFunction(call.expression);
+  if (!wrapper) return false;
+  const factories = coreImportNames(call.getSourceFile(), ['createMcpClient']);
+  let makesClient = false;
+  walkNodes(wrapper, (node) => {
+    if (!t.isCallExpression(node)) return;
+    const name = callee(node) ?? '';
+    makesClient ||= factories.has(name) && !hidesImport(name.split('.')[0]!, node);
+  });
+  if (!makesClient) return false;
+  const used = new Set<ts.Node>([wrapper]);
+  // A Set also visits what is added while it is walked.
+  for (const part of used) {
+    if (sendsByItself(part)) return false;
+    walkNodes(part, (node) => {
+      if (!t.isIdentifier(node) || onlyNames(node)) return;
+      const declaration = sameFileDeclaration(node);
+      if (declaration) used.add(declaration);
+    });
+  }
+  return true;
+}
+
 /**
  * A request that the code builds (a `method` or `body` that it fills) or sends (an
  * argument of a sending function). Reading an incoming method is neither.
@@ -542,7 +625,7 @@ const sendsMcpRequest = nodes((node) => {
       filled(node.left.name.text) && isMcpMethod(node.right);
   }
   return t.isCallExpression(node) && SENDER_RE.test(callee(node)?.split('.').pop() ?? '') &&
-    node.arguments.some(isMcpMethod);
+    node.arguments.some(isMcpMethod) && !callsCoreClientWrapper(node);
 });
 
 // ── activity feeds ─────────────────────────────────────────────────────────
@@ -945,6 +1028,13 @@ const placeholderChecks = (pattern: RegExp): Detector =>
     return false;
   });
 
+/** `fetch` and the calls of known HTTP clients, as `callee` writes them. */
+const KNOWN_HTTP_CALL: readonly RegExp[] = [
+  /^(?:(?:globalThis|window|self)\.)?fetch$/,
+  /^(?:axios|got|ky|superagent|undici|request)(?:\.(?:get|post|put|patch|delete|head|options|request))?$/i,
+  /^https?\.(?:get|request)$/i,
+];
+
 /** URL or endpoint text at a `fetch`/HTTP-client call site (excluding `declaresRoute` and route registrations). */
 function httpCallUrlText(node: ts.Node): string | undefined {
   const t = getTs();
@@ -955,9 +1045,7 @@ function httpCallUrlText(node: ts.Node): string | undefined {
   if (!t.isCallExpression(node)) return undefined;
   const target = callee(node) ?? '';
   const receiver = target.split('.')[0] ?? '';
-  const isFetchOrKnownClient = /^(?:(?:globalThis|window|self)\.)?fetch$/.test(target) ||
-    /^(?:axios|got|ky|superagent|undici|request)(?:\.(?:get|post|put|patch|delete|head|options|request))?$/i.test(target) ||
-    /^https?\.(?:get|request)$/i.test(target);
+  const isFetchOrKnownClient = KNOWN_HTTP_CALL.some((pattern) => pattern.test(target));
   const isMethodHttpCall = !isFetchOrKnownClient && !CLIENT_HTTP_CALLEE.test(receiver) &&
     /\.(?:get|post|put|patch|delete|request|fetch)$/i.test(target) &&
     !node.arguments.slice(1).some((arg) => t.isArrowFunction(arg) || t.isFunctionExpression(arg));
